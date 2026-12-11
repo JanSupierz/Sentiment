@@ -30,18 +30,18 @@ def get_ngrams(tokens: List[str], ngram_range: Tuple[int, int]) -> List[str]:
     return ngrams
 
 
-TRANSLATE_TABLE = str.maketrans({
-    "`": "'", "´": "'", "’": "'", "‘": "'",
-    "“": '"', "”": '"', "„": '"',
-    "–": "-", "—": "-", "−": "-",
-    "\x96": "-", "\x97": "-",
-    "…": "..."
-})
-
 
 def normalize_text(text: str) -> str:
-    """Unify punctuation, normalise Unicode, strip HTML and extra spaces."""
+    """Unify punctuation, normalize Unicode, strip HTML and extra spaces."""
     text = unicodedata.normalize('NFKC', text)
+
+    TRANSLATE_TABLE = str.maketrans({
+        "`": "'", "´": "'", "’": "'", "‘": "'",
+        "“": '"', "”": '"', "„": '"',
+        "–": "-", "—": "-", "−": "-", "\x96": "-", "\x97": "-",
+        "…": "..."
+    })
+
     text = text.translate(TRANSLATE_TABLE)
     text = re.sub(r'<[^>]+>', ' ', text)         # remove HTML tags
     text = re.sub(r'\s+', ' ', text).strip()

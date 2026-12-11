@@ -10,11 +10,14 @@ seaborn>=0.11
 sentence-transformers>=2.2
 faiss-cpu>=1.7   # or faiss-gpu if you have CUDA
 torch>=1.10      # required by sentence-transformers
+nltk
 
 # Deep learning
 tensorflow>=2.11
 transformers>=4.25
 tf-keras>=2.11   # for TF2 / Keras3 compatibility
+importlib_resources
+datasets
 
 # Utilities
 contractions>=0.1.72

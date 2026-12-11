@@ -7,9 +7,9 @@ from sklearn.svm import SVC
 
 class LinearSVMClassifier(BaseModel):
 
-    def __init__(self, C=1.0, name="linear_svm"):
-        super().__init__(name)
-        self.base_model = LinearSVC(C=C, max_iter=10000, random_state=42)
+    def __init__(self, C=1.0, settings: dict | None = None):
+        super().__init__("linear_svm", settings=settings)
+        self.base_model = LinearSVC(C=C, max_iter=10000, random_state=settings["seed"])
         self.model = CalibratedClassifierCV(self.base_model)
 
     def train(self, X, y):
@@ -22,9 +22,9 @@ class LinearSVMClassifier(BaseModel):
 
 class RbfSVMClassifier(BaseModel):
 
-    def __init__(self, C=1.0, gamma='scale', name="rbf_svm", max_iter=10000):
-        super().__init__(name)
-        self.svm = SVC(C=C, kernel='rbf', gamma=gamma, probability=False, random_state=42, verbose=True, max_iter=max_iter)
+    def __init__(self, C=1.0, gamma='scale', max_iter=10000, settings: dict | None = None):
+        super().__init__("rbf_svm", settings=settings)
+        self.svm = SVC(C=C, kernel='rbf', gamma=gamma, probability=False, random_state=settings["seed"], verbose=True, max_iter=max_iter)
         self.model = CalibratedClassifierCV(self.svm)
 
     def train(self, X, y):
@@ -37,9 +37,9 @@ class RbfSVMClassifier(BaseModel):
 
 class LogisticRegressionClassifier(BaseModel):
 
-    def __init__(self, C=1.0, name="logreg"):
-        super().__init__(name)
-        self.model = LogisticRegression(C=C, max_iter=1000, solver='lbfgs', random_state=42)
+    def __init__(self, C=1.0, settings: dict | None = None):
+        super().__init__("lr", settings = settings)
+        self.model = LogisticRegression(C=C, max_iter=1000, solver='lbfgs', random_state=settings["seed"])
 
     def train(self, X, y):
         self.model.fit(X, y)

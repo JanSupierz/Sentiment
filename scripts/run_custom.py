@@ -4,7 +4,7 @@ from sklearn.feature_extraction.text import TfidfTransformer
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
 from src.features.sentiment import SentimentFeatures
 from tqdm.auto import tqdm
-from src.features.vectorizer import build_count_matrix
+from src.features.vectorizer import build_count_matrix, apply_vectorizer
 
 
 def main():
@@ -26,8 +26,8 @@ def main():
     ]
 
     # Models to evaluate
-    models = ["linear_svm", "logreg"]
-    variants = ["CustomBow", "CustomTfidf"]
+    models = ["linear_svm", "lr"]
+    variants = ["cBoW", "cTF-IDF"]
 
     # Z-score thresholds for vocabulary pruning
     z_scores = [0, 1, 2, 3, 4]
@@ -40,10 +40,8 @@ def main():
         for token_col in token_columns:
 
             # Build base Count matrix once per tokenization
-            X_train_base, X_val_base, _ = build_count_matrix(
-                train_df[token_col],
-                val_df[token_col]
-            )
+            X_train_base, vectorizer = build_count_matrix(train_df[token_col])
+            X_val_base = apply_vectorizer(val_df[token_col], vectorizer)
 
             # Fit sentiment feature statistics once
             sf = SentimentFeatures()
@@ -54,13 +52,8 @@ def main():
 
                 z_keep_indices = list(sf.filter_by_zscore(z))
 
-                if not z_keep_indices:
-                    print(f"\nWarning: Z-score {z} pruned all features for {token_col}. Skipping.")
-                    pbar.update(len(models) * 2)
-                    continue
-
-                if len(z_keep_indices) < 2:
-                    print(f"\nWarning: Z-score {z} left too few features for {token_col}. Skipping.")
+                if not z_keep_indices or len(z_keep_indices) < 2:
+                    print(f"\nWarning: Z-score {z} pruned too many features for {token_col}. Skipping.")
                     pbar.update(len(models) * 2)
                     continue
 
@@ -71,12 +64,17 @@ def main():
                 # Train models on filtered BoW
                 for model_name in models:
 
-                    model_save_name = f"{token_col}_{variants[0]}_Z{z}_{model_name}"
+                    settings = {
+                        "model": model_name,
+                        "token_type": token_col,
+                        "variant": variants[0],
+                        "Z-prunning": z,
+                    }
 
                     if model_name == "linear_svm":
-                        clf = LinearSVMClassifier(name=model_save_name)
+                        clf = LinearSVMClassifier(settings=settings)
                     else:
-                        clf = LogisticRegressionClassifier(name=model_save_name)
+                        clf = LogisticRegressionClassifier(settings=settings)
 
                     clf.train(X_train_filtered, y_train)
                     clf.evaluate(X_val_filtered, y_val, name="val/run_custom")

@@ -1,15 +1,21 @@
 bert:
     sentence_model: "all-MiniLM-L6-v2"
     basic:
-        model_name: "distilbert-base-uncased-finetuned-sst-2-english"
+        model_name: "distilbert-base-uncased"
         epochs: 3
-        batch_size: 16
-        max_len: 256
+        batch_size: 8
+        gradient_accumulation_steps: 2  # effective batch = 16 (2*8)
+        max_len: 512
+        truncation_strategy: "head_tail" # 128 first + 382 last
         learning_rate: 2e-5
+        warmup_ratio: 0.1
+        weight_decay: 0.01
         patience: 2
     specialist:
-        epochs: 10
-        batch_size: 16
-        learning_rate: 2e-6
-        num_layers_to_freeze: 5 
-        patience: 3
+        epochs: 3
+        batch_size: 8
+        gradient_accumulation_steps: 2
+        max_len: 512
+        learning_rate: 1e-5
+        num_layers_to_freeze: 4
+        patience: 2

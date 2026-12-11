@@ -41,10 +41,13 @@ data/
 *.h5
 *.pickle
 *.pkl
+datasets/
 
 # Output folders
 results/
 models/
+plots/
+tables/
 
 # Jupyter Notebook hidden files
 .ipynb_checkpoints/
