@@ -29,7 +29,7 @@ def run_svm_experiment():
         # Apply Z-Score Pruning
         sf = SentimentFeatures()
         sf.fit(X_train, y_train.tolist())
-        z_keep_indices = list(sf.filter_by_zscore(2.0))
+        z_keep_indices = sf.filter_by_zscore(2.0)
 
         X_train = X_train[:, z_keep_indices]
         X_val = X_val[:, z_keep_indices]

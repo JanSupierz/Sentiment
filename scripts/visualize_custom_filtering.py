@@ -35,7 +35,7 @@ def main():
     sf = SentimentFeatures()
     sf.fit(X_train, y_train.tolist())
 
-    df_scores = sf.logodds_per_class[1].copy()
+    df_scores = sf.zscores_per_class[1].copy()
     df_scores['word'] = [vocab[i] for i in df_scores['concept']]
 
     z_threshold = 2

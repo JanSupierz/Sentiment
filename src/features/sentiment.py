@@ -6,13 +6,12 @@ from typing import List
 
 class SentimentFeatures:
     """
-    Compute log-odds and Z-scores for each feature (concept or unit)
-    using a pre-computed sparse CSR matrix.
+    Compute log_prob_ratio and Z-scores for each feature
     """
 
     def __init__(self, alpha: float = 0.01):
         self.alpha = alpha
-        self.logodds_per_class = {}   # dict {0: df, 1: df}
+        self.zscores_per_class = {}   # dict {0: df, 1: df}
         self.concept_list = None      # list of feature IDs (columns)
         self._feature_to_idx = None
 
@@ -30,20 +29,24 @@ class SentimentFeatures:
             p_cls = (counts_cls + self.alpha) / (counts_cls.sum() + self.alpha * n_features)
             p_not = (counts_not + self.alpha) / (counts_not.sum() + self.alpha * n_features)
 
-            logodds = np.log(p_cls / p_not)
-            z_scores = logodds / np.sqrt(1/(counts_cls + self.alpha) + 1/(counts_not + self.alpha))
+            log_prob_ratio = np.log(p_cls / p_not)
+            z_scores = log_prob_ratio / np.sqrt(1/(counts_cls + self.alpha) + 1/(counts_not + self.alpha))
 
-            self.logodds_per_class[cls] = pd.DataFrame({
+            self.zscores_per_class[cls] = pd.DataFrame({
                 "concept": self.concept_list,
                 "zscore": z_scores
             })
 
         return self
 
-    def filter_by_zscore(self, threshold: float) -> set:
+    def filter_by_zscore(self, threshold: float) -> list[int]:
         """
-        Return set of concept IDs whose Z-score > threshold for either class.
+        Return sorted list of concept IDs with Z-score >= threshold for class 0 or class 1.
         """
-        pos_set = set(self.logodds_per_class[1][self.logodds_per_class[1]['zscore'] > threshold]['concept'])
-        neg_set = set(self.logodds_per_class[0][self.logodds_per_class[0]['zscore'] > threshold]['concept'])
-        return pos_set | neg_set
+        if threshold <= 0:
+            return list(self.concept_list)
+
+        z0 = self.zscores_per_class[0]["zscore"].to_numpy()
+        z1 = self.zscores_per_class[1]["zscore"].to_numpy()
+        mask = (z0 >= threshold) | (z1 >= threshold)
+        return [self.concept_list[i] for i in np.flatnonzero(mask)]

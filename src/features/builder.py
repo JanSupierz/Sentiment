@@ -95,8 +95,7 @@ def compute_unit_z_indices(token_col, z_scores, force=False):
     sf.fit(X_train, y_train.tolist())
 
     for z in z_scores:
-        keep_set = sf.filter_by_zscore(z)
-        keep_indices = sorted(keep_set)
+        keep_indices = sf.filter_by_zscore(z)
         out_path = cache_dir / f"z_{z}.pkl"
         with open(out_path, "wb") as f:
             pickle.dump(keep_indices, f)
@@ -272,8 +271,7 @@ def compute_concept_z_indices(token_col, n_concepts, sentiment_weight, z_scores,
 
     # Save keep indices for each z
     for z in z_scores:
-        keep_set = sf.filter_by_zscore(z)
-        keep_indices = sorted(keep_set)
+        keep_indices = sf.filter_by_zscore(z)
         out_path = indices_dir / f"{concept_key}_z{z}.pkl"
         with open(out_path, "wb") as f:
             pickle.dump(keep_indices, f)
@@ -281,7 +279,7 @@ def compute_concept_z_indices(token_col, n_concepts, sentiment_weight, z_scores,
 
     # Save full stats
     with open(stats_path, "wb") as f:
-        pickle.dump(sf.logodds_per_class, f)
+        pickle.dump(sf.zscores_per_class, f)
     print(f"   Saved full stats to {stats_path}")
 
 

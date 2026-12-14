@@ -1,6 +1,5 @@
 import argparse
 import json
-import re
 from pathlib import Path
 
 import numpy as np
@@ -22,23 +21,6 @@ TEXT_REP_LABELS = {
     "tokens_lemmatized": "Lemmatized",
     "tokens_stemmed": "Stemmed",
 }
-
-
-def _slugify(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
-
-
-def _normalize_token(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", text.strip().lower())
-
-
-def _normalize_model_key(raw_name: str) -> str:
-    key = raw_name.strip().lower().replace(" ", "_")
-    if "svm" in key:
-        return "linear_svm"
-    if key in {"lr", "logreg", "logistic_regression"}:
-        return "lr"
-    return key
 
 
 def _format_text_preprocessing(cfg: dict) -> str:
@@ -66,24 +48,19 @@ def _matches_filters(
     allowed_models: set[str] | None,
     allowed_features: set[str] | None,
     allowed_text: set[str] | None,
+    allowed_z: set[float] | None,
 ) -> bool:
     if allowed_models is not None and run["model_key"] not in allowed_models:
         return False
 
-    if allowed_features is not None:
-        run_feat_tokens = {
-            _normalize_token(run["raw_feature"]),
-            _normalize_token(run["features"]),
-        }
-        if not (run_feat_tokens & allowed_features):
-            return False
+    if allowed_features is not None and run["raw_feature"] not in allowed_features:
+        return False
 
-    if allowed_text is not None:
-        text_tags = {part.strip().lower() for part in run["text"].split(",")}
-        text_tags.add(run["text"].strip().lower())
-        if run["raw_text_rep"]:
-            text_tags.add(run["raw_text_rep"].strip().lower())
-        if not (text_tags & allowed_text):
+    if allowed_text is not None and run["raw_text_rep"] not in allowed_text:
+        return False
+
+    if allowed_z is not None:
+        if run["z_val"] is None or float(run["z_val"]) not in allowed_z:
             return False
 
     return True
@@ -156,10 +133,10 @@ def _parse_run(settings_path: Path, exp_name: str) -> dict:
     with open(settings_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    raw_model = cfg.get("model") or stem.rsplit("_", 1)[0]
-    model_key = _normalize_model_key(raw_model)
+    model_key = cfg.get("model") or stem.rsplit("_", 1)[0]
     raw_feature = str(cfg.get("features") or cfg.get("variant") or "Unknown")
     raw_text_rep = str(cfg.get("text_representation") or cfg.get("token_type") or "")
+    z_val = cfg.get("Z-prunning", cfg.get("z_score"))
 
     report_df = pd.read_csv(base_dir / "classification_reports" / f"{stem}.csv", index_col=0)
     accuracy = float(report_df.loc["accuracy", "f1-score"])
@@ -174,6 +151,7 @@ def _parse_run(settings_path: Path, exp_name: str) -> dict:
         "model_key": model_key,
         "raw_feature": raw_feature,
         "raw_text_rep": raw_text_rep,
+        "z_val": z_val,
         "text": _format_text_preprocessing(cfg),
         "features": _format_features(cfg),
         "model": MODEL_LABELS.get(model_key, model_key),
@@ -198,6 +176,7 @@ def generate_tables(
     models: list[str] | None = None,
     features: list[str] | None = None,
     text: list[str] | None = None,
+    z_values: list[float] | None = None,
     tag: str | None = None,
     alpha: float = 0.05,
     holm_correction: bool = True,
@@ -215,9 +194,10 @@ def generate_tables(
         if not prev_runs:
             raise FileNotFoundError(f"No settings JSON files found in {prev_dir / 'settings'}")
 
-    allowed_models = {_normalize_model_key(m) for m in models} if models else None
-    allowed_features = {_normalize_token(f) for f in features} if features else None
-    allowed_text = {t.strip().lower() for t in text} if text else None
+    allowed_models = set(models) if models is not None else None
+    allowed_features = set(features) if features is not None else None
+    allowed_text = set(text) if text is not None else None
+    allowed_z = {float(z) for z in z_values} if z_values is not None else None
 
     groups = sorted({(r["dataset"], r["seed"]) for r in runs})
     if dataset is not None:
@@ -237,12 +217,12 @@ def generate_tables(
 
         filtered_runs = [
             r for r in all_group_runs
-            if _matches_filters(r, allowed_models, allowed_features, allowed_text)
+            if _matches_filters(r, allowed_models, allowed_features, allowed_text, allowed_z)
         ]
         if not filtered_runs:
             raise ValueError(
                 f"No runs left for {ds_name} seed={run_seed} after applying filters "
-                f"(models={models}, features={features}, text={text})."
+                f"(models={models}, features={features}, text={text}, z={z_values})."
             )
 
         if prev_runs is not None:
@@ -253,9 +233,16 @@ def generate_tables(
             if baseline_id is not None:
                 baseline = _select_baseline(prev_all, baseline_id)
             else:
+                prev_has_z = any(r["z_val"] is not None for r in prev_all)
                 prev_filtered = [
                     r for r in prev_all
-                    if _matches_filters(r, allowed_models, allowed_features, allowed_text)
+                    if _matches_filters(
+                        r,
+                        allowed_models,
+                        allowed_features,
+                        allowed_text,
+                        allowed_z if prev_has_z else None,
+                    )
                 ]
                 baseline = _select_baseline(prev_filtered or prev_all, None)
         elif baseline_id is not None:
@@ -266,7 +253,6 @@ def generate_tables(
             if in_current:
                 baseline = _select_baseline(in_current, baseline_id)
             else:
-                # Auto-locate baseline_id across any experiment under results/{split}/
                 cross_matches = [
                     _parse_run(p, p.parent.parent.name)
                     for p in sorted((Path("results") / split).glob("*/settings/*.json"))
@@ -316,7 +302,7 @@ def generate_tables(
             })
 
         if tag:
-            suffix = f"_{_slugify(tag)}"
+            suffix = f"_{tag}"
         else:
             filter_parts = []
             if allowed_models:
@@ -324,7 +310,9 @@ def generate_tables(
             if allowed_features:
                 filter_parts.extend(sorted(allowed_features))
             if allowed_text:
-                filter_parts.extend(_slugify(t) for t in sorted(allowed_text))
+                filter_parts.extend(sorted(allowed_text))
+            if allowed_z:
+                filter_parts.extend(f"z{z:g}" for z in sorted(allowed_z))
             suffix = f"_{'_'.join(filter_parts)}" if filter_parts else ""
 
         out_path = save_dir / f"{test_name}_{ds_name}_seed{run_seed}{suffix}.csv"
@@ -343,9 +331,20 @@ def generate_tables(
         )
 
         saved_paths.append(out_path)
+        if holm_correction:
+            print(
+                f"Holm-Bonferroni correction ({ds_name}, seed={run_seed}): "
+                f"{len(others)} models compared against baseline '{baseline['run_id']}' "
+                f"({len(table_runs)} total models in table)"
+            )
+        else:
+            print(
+                f"Holm-Bonferroni correction ({ds_name}, seed={run_seed}): "
+                f"disabled ({len(others)} uncorrected comparisons across {len(table_runs)} total models)"
+            )
         print(
             f"Saved -> {out_path} & {json_path.name} "
-            f"(best={table_runs[0]['run_id']}, acc={table_runs[0]['accuracy']:.4f}, m={len(others)})"
+            f"(best={table_runs[0]['run_id']}, acc={table_runs[0]['accuracy']:.4f})"
         )
 
     return saved_paths
@@ -362,6 +361,7 @@ if __name__ == "__main__":
     parser.add_argument("--models", nargs="+", default=None)
     parser.add_argument("--features", nargs="+", default=None)
     parser.add_argument("--text", nargs="+", default=None)
+    parser.add_argument("--z", nargs="+", type=float, default=None)
     parser.add_argument("--tag", type=str, default=None)
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--no_holm", action="store_true")
@@ -377,6 +377,7 @@ if __name__ == "__main__":
         models=args.models,
         features=args.features,
         text=args.text,
+        z_values=args.z,
         tag=args.tag,
         alpha=args.alpha,
         holm_correction=not args.no_holm,
