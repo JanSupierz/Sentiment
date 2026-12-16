@@ -1,14 +1,15 @@
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 import os
+from pathlib import Path
+import pickle
 import re
 import unicodedata
-import pickle
+
 import contractions
-import spacy
+import numpy as np
 from nltk.stem import PorterStemmer, WordNetLemmatizer
 from nltk.tokenize import NLTKWordTokenizer
-from pathlib import Path
 
 TRANSLATE_TABLE = str.maketrans({
     "`": "'", "´": "'", "’": "'", "‘": "'",
@@ -47,32 +48,12 @@ def _get_word_tokenizer() -> NLTKWordTokenizer:
 
 @lru_cache(maxsize=1)
 def _get_nlp():
+    import spacy
     # lemmatizer nie jest potrzebny dla pos_ / tag_ w _filter_doc
     return spacy.load("en_core_web_sm", disable=["parser", "ner", "lemmatizer"])
 
 
-def word_tokenize(text: str) -> list[str]:
-    """Drop-in equivalent to nltk.word_tokenize with cached Punkt/NLTK tokenizers."""
-    sent_tok = _get_sent_tokenizer()
-    word_tok = _get_word_tokenizer()
-    return [
-        token
-        for sent in sent_tok.tokenize(text)
-        for token in word_tok.tokenize(sent)
-    ]
-
-
-def stem_tokens(tokens: list[str]) -> list[str]:
-    """Apply Porter stemming to each token."""
-    stemmer = _get_stemmer()
-    return [stemmer.stem(t) for t in tokens]
-
-
-def lemmatize_tokens(tokens: list[str]) -> list[str]:
-    """Apply WordNet lemmatization to each token."""
-    lemmatizer = _get_lemmatizer()
-    return [lemmatizer.lemmatize(t) for t in tokens]
-
+# --- Text cleaning & sentences ---
 
 def get_text_clean(text: str) -> str:
     """Unify punctuation, normalize Unicode, strip HTML and extra spaces."""
@@ -88,15 +69,40 @@ def get_text_expanded(text: str) -> str:
     return contractions.fix(get_text_clean(text))
 
 
-def get_tokens_cased(text: str) -> list[str]:
-    """Tokenize expanded text while preserving original casing."""
-    return word_tokenize(get_text_expanded(text))
+def get_sentences_clean(text: str, min_chars: int = 3) -> list[str]:
+    """Clean text (preserving casing) and split into sentences."""
+    cleaned = get_text_clean(text)
+    if not cleaned:
+        return []
+    sent_tok = _get_sent_tokenizer()
+    sents = [
+        s_clean
+        for s in sent_tok.tokenize(cleaned)
+        if len(s_clean := s.strip()) >= min_chars
+    ]
+    return sents or [cleaned]
 
 
-def get_tokens_lower(text: str) -> list[str]:
-    """Tokenize expanded text and convert all tokens to lowercase."""
-    return [w.lower() for w in get_tokens_cased(text)]
+def split_documents_to_sentences(
+    texts: list[str],
+    min_chars: int = 3,
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Split documents into cleaned cased sentences and return alignment arrays."""
+    all_sentences: list[str] = []
+    doc_ids: list[int] = []
+    doc_offsets = np.empty(len(texts) + 1, dtype=np.int32)
+    doc_offsets[0] = 0
 
+    for doc_idx, raw_text in enumerate(texts):
+        sents = get_sentences_clean(raw_text, min_chars=min_chars)
+        all_sentences.extend(sents)
+        doc_ids.extend([doc_idx] * len(sents))
+        doc_offsets[doc_idx + 1] = len(all_sentences)
+
+    return all_sentences, np.asarray(doc_ids, dtype=np.int32), doc_offsets
+
+
+# --- Batch token representations ---
 
 def _filter_doc(doc) -> list[str]:
     return [
@@ -107,21 +113,6 @@ def _filter_doc(doc) -> list[str]:
         and token.tag_ != "POS"
     ]
 
-
-def get_tokens_filtered(text: str) -> list[str]:
-    """Filter out non-modal auxiliaries, determiners (except 'no'), and possessives."""
-    nlp = _get_nlp()
-    return _filter_doc(nlp(get_text_expanded(text)))
-
-
-def get_tokens_lemmatized(text: str) -> list[str]:
-    """Tokenize, lowercase, and apply WordNet lemmatization."""
-    return lemmatize_tokens(get_tokens_lower(text))
-
-
-def get_tokens_stemmed(text: str) -> list[str]:
-    """Tokenize, lowercase, and apply Porter stemming."""
-    return stem_tokens(get_tokens_lower(text))
 
 def _expand_chunk(texts: list[str]) -> list[str]:
     return [get_text_expanded(t) for t in texts]
@@ -187,13 +178,14 @@ def build_all_token_representations(
         "tokens_stemmed": stem_batch(tokens_lower),
     }
 
+
 def get_or_build_tokens(
     short_name: str,
     texts: list[str],
     split_name: str = "dev",
     n_jobs: int | None = None,
     cache_dir: str | Path = "cache",
-    ) -> dict[str, list[list[str]]]:
+) -> dict[str, list[list[str]]]:
     cache_path = Path(cache_dir) / f"{short_name}_{split_name}_tokens.pkl"
     if cache_path.exists():
         with cache_path.open("rb") as f:
