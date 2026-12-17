@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from src.utils.load_runs import load_runs
-from src.utils.mcnemar import holm_bonferroni, mcnemar_pvalue
+from utils.statistics import holm_bonferroni, mcnemar_pvalue
 
 COL_ORDER = [
     ("linear_svm", "TF-IDF", "SVM (TF-IDF)"),

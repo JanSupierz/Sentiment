@@ -40,3 +40,24 @@ def load_cv_splits(
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     folds = list(skf.split(np.zeros(len(y)), y))
     return dev_ds, folds
+
+def load_test_fold(
+    short_name: str,
+) -> tuple[Dataset, list[tuple[np.ndarray, np.ndarray]]]:
+    ds = load_from_disk(f"datasets/{short_name}")
+
+    if "validation" in ds:
+        dev_ds = concatenate_datasets([ds["train"], ds["validation"]])
+    else:
+        dev_ds = ds["train"]
+
+    test_ds = ds["test"]
+    all_ds = concatenate_datasets([dev_ds, test_ds])
+
+    n_train = len(dev_ds)
+    n_total = len(all_ds)
+
+    train_idx = np.arange(0, n_train)
+    test_idx = np.arange(n_train, n_total)
+
+    return all_ds, [(train_idx, test_idx)]

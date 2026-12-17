@@ -46,7 +46,7 @@ def run_fold(
     sf.fit(X_train_base, y_train)
 
     for z in z_scores:
-        z_keep_indices = sf.filter_by_zscore(z)
+        z_keep_indices = sf.filter_by_zscore(z) # We have to adjust alpha - words that only appear in pos or only in neg are excluded by low alpha
         X_train_filtered = X_train_base[:, z_keep_indices]
         X_val_filtered = X_val_base[:, z_keep_indices]
 
@@ -99,7 +99,7 @@ def main(
     token_reps = get_or_build_tokens(short_name=short_name, texts=raw_texts, split_name="dev")
     del raw_texts
 
-    token_types = list(token_reps.keys())
+    token_types = list(token_reps.keys()) #only uncased and expanded + lemmas, stemming, filtered
     total_iters = (
         len(token_types) * n_splits * len(z_scores) * len(MODEL_REGISTRY) * 2
     )
@@ -146,7 +146,7 @@ def main(
                     "Z-pruning": z,
                     "variant": variant,
                 }
-                clf = MODEL_REGISTRY[model_name](settings=settings)
+                clf = MODEL_REGISTRY[model_name](settings=settings) # read value for model parameter C from configs/traditional.yaml
                 clf.save_evaluation(y_all, probs, name=f"cv{n_splits}/custom")
 
             del all_tokens, oof_probs

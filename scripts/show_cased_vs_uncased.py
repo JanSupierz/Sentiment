@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 from src.utils.load_runs import load_runs
-from src.utils.mcnemar import holm_bonferroni, mcnemar_pvalue
+from utils.statistics import holm_bonferroni, mcnemar_pvalue
 
 
 MODEL_STYLES = {

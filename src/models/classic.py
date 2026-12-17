@@ -44,10 +44,13 @@ class LogisticRegressionClassifier(BaseModel):
 
     def __init__(self, C=1.0, settings: dict | None = None):
         super().__init__("lr", settings = settings)
-        self.model = LogisticRegression(C=C, max_iter=1000, solver='lbfgs', random_state=settings["seed"])
+        self.n_jobs = 5
+        self.lr = LogisticRegression(C=C, max_iter=1000, solver='lbfgs', random_state=settings["seed"])
+        self.model = CalibratedClassifierCV(self.lr, n_jobs=self.n_jobs)
 
     def train(self, X, y):
-        self.model.fit(X, y)
+        with parallel_config(backend="threading", n_jobs=self.n_jobs):
+            self.model.fit(X, y)
 
     def predict_proba(self, X):
         # Returning probability for the positive class (index 1)

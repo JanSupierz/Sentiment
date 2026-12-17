@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import joblib
 import pandas as pd
-from sklearn.metrics import classification_report
 from src.utils.paths import RESULTS_DIR
 
 
@@ -61,14 +60,11 @@ class BaseModel:
         })
 
     def save_evaluation(self, y_true, probs, name: str = "val"):
-        preds = (probs > 0.5).astype(int)
-
         # --- PATHS ---
         data_dir = RESULTS_DIR / name / "raw_predictions"
-        report_dir = RESULTS_DIR / name / "classification_reports"
         settings_dir = RESULTS_DIR / name / "settings"
 
-        for d in [data_dir, report_dir, settings_dir]:
+        for d in [data_dir, settings_dir]:
             d.mkdir(parents=True, exist_ok=True)
 
         file_id = self.run_id
@@ -76,11 +72,6 @@ class BaseModel:
         # Save Raw Evaluation Data (future plots)
         eval_df = self.get_evaluation_data(y_true, probs)
         eval_df.to_csv(data_dir / f"{file_id}.csv", index=False)
-
-        # Save Standard Metrics
-        report_dict = classification_report(y_true, preds, output_dict=True, digits=4)
-        report_df = pd.DataFrame(report_dict).transpose()
-        report_df.to_csv(report_dir / f"{file_id}.csv")
 
         # Save Settings next to the evaluation outputs
         with open(settings_dir / f"{file_id}.json", "w", encoding="utf-8") as f:
