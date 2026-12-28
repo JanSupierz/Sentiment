@@ -56,10 +56,14 @@ class BERTClassifier(BaseModel):
     def load(cls, path: str, name="bert_loaded", settings: dict | None = None):
         return cls(model_name=path, name=name, settings=settings)
 
+
     def _encode(self, texts) -> tuple[list[list[int]], list[list[int]]]:
         """Head+tail truncation: [CLS] + first head_len + last tail_len + [SEP]."""
         raw_ids = self.tokenizer(
-            list(texts), add_special_tokens=False, truncation=False
+            list(texts),
+            add_special_tokens=False,
+            truncation=False,
+            return_attention_mask=False,
         )["input_ids"]
 
         cls_id = self.tokenizer.cls_token_id
@@ -76,6 +80,7 @@ class BERTClassifier(BaseModel):
             attention_masks.append([1] * len(seq))
 
         return input_ids, attention_masks
+
 
     def _make_loader(self, input_ids, attention_masks, labels=None, batch_size=8, shuffle=False):
         pad_id = self.tokenizer.pad_token_id
@@ -198,20 +203,54 @@ class BERTClassifier(BaseModel):
         if best_state is not None:
             self.model.load_state_dict({k: v.to(self.device) for k, v in best_state.items()})
 
-    def predict_proba(self, X_text, batch_size: int = 16):
-        ids, mask = self._encode(X_text)
-        loader = self._make_loader(ids, mask, labels=None, batch_size=batch_size, shuffle=False)
+
+    def predict_proba(self, X_text, batch_size: int = 32):
+        ids, _ = self._encode(X_text)
+        n = len(ids)
+        if n == 0:
+            return np.empty(0, dtype=np.float32)
+
+        # Sort descending: minimal padding + peak VRAM allocated on batch 0
+        order = sorted(range(n), key=lambda i: len(ids[i]), reverse=True)
+        pad_id = (
+            self.tokenizer.pad_token_id
+            if self.tokenizer.pad_token_id is not None
+            else 0
+        )
 
         self.model.eval()
         use_amp = self.device.type == "cuda"
-        probs_list = []
+        probs_sorted = torch.empty(n, dtype=torch.float32, device=self.device)
 
-        with torch.no_grad():
-            for batch in loader:
-                batch = {k: v.to(self.device) for k, v in batch.items()}
+        with torch.inference_mode():
+            for start in range(0, n, batch_size):
+                batch_idx = order[start : start + batch_size]
+                bs = len(batch_idx)
+                max_l = len(ids[batch_idx[0]])
+
+                batch_ids = [
+                    ids[i] + [pad_id] * (max_l - len(ids[i])) for i in batch_idx
+                ]
+                batch_masks = [
+                    [1] * len(ids[i]) + [0] * (max_l - len(ids[i]))
+                    for i in batch_idx
+                ]
+
+                input_ids_t = torch.tensor(
+                    batch_ids, dtype=torch.long, device=self.device
+                )
+                mask_t = torch.tensor(
+                    batch_masks, dtype=torch.long, device=self.device
+                )
+
                 with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
-                    logits = self.model(**batch).logits
-                probs = torch.softmax(logits.float(), dim=1)[:, 1]
-                probs_list.append(probs.cpu().numpy())
+                    logits = self.model(
+                        input_ids=input_ids_t, attention_mask=mask_t
+                    ).logits
+                probs_sorted[start : start + bs] = torch.softmax(
+                    logits.float(), dim=1
+                )[:, 1]
 
-        return np.concatenate(probs_list)
+        probs_out = np.empty(n, dtype=np.float32)
+        probs_out[order] = probs_sorted.cpu().numpy()
+        return probs_out

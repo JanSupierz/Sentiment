@@ -9,8 +9,8 @@ from sklearn.feature_extraction.text import TfidfTransformer
 from src.features.sentiment import SentimentFeatures
 from src.features.vectorizer import apply_vectorizer, build_count_matrix
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
-from src.preprocessing.splits import load_cv_splits
-from src.preprocessing.utils import get_or_build_tokens
+from src.utils.splits import load_cv_splits
+from src.utils.preprocessing import get_or_build_tokens
 
 
 def timed(label: str, fn):

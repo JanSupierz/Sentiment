@@ -17,7 +17,7 @@ from src.features.concepts import (
     vader_scores_to_groups,
 )
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
-from src.preprocessing.splits import load_cv_splits
+from src.utils.splits import load_cv_splits
 
 MODEL_REGISTRY = {
     "linear_svm": LinearSVMClassifier,

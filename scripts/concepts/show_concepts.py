@@ -23,8 +23,8 @@ from src.features.concepts import (
     load_vader_scores,
     vader_scores_to_groups,
 )
-from src.preprocessing.splits import load_cv_splits
-from src.preprocessing.utils import split_documents_to_sentences
+from src.utils.splits import load_cv_splits
+from src.utils.preprocessing import split_documents_to_sentences
 
 OUT_DIR = Path("results/visualizations/concepts")
 INSPECT_K = 64

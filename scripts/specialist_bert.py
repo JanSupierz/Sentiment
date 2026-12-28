@@ -13,8 +13,8 @@ from sklearn.feature_extraction.text import TfidfTransformer
 from src.features.vectorizer import build_count_matrix
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
 from src.models.deep import BERTClassifier
-from src.preprocessing.splits import load_cv_splits
-from src.preprocessing.utils import get_or_build_tokens, get_text_clean
+from src.utils.splits import load_cv_splits
+from src.utils.preprocessing import get_or_build_tokens, get_text_clean
 from src.utils.paths import PROJECT_ROOT, RESULTS_DIR
 
 

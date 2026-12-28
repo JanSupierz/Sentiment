@@ -29,7 +29,7 @@ from src.features.concepts import (
     route_with_questions,
     vader_scores_to_groups,
 )
-from src.preprocessing.splits import load_cv_splits
+from src.utils.splits import load_cv_splits
 
 N_CLUSTERS = [128, 256, 512, 1024, 2048, 4096]
 NITER = 20

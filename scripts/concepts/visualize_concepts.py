@@ -26,8 +26,8 @@ from src.features.concepts import (
     vader_scores_to_groups,
 )
 from src.models.classic import LogisticRegressionClassifier
-from src.preprocessing.splits import load_cv_splits
-from src.preprocessing.utils import split_documents_to_sentences
+from src.utils.splits import load_cv_splits
+from src.utils.preprocessing import split_documents_to_sentences
 
 TAG_COLORS = {
     "NEG": "#c0392b",

@@ -1,4 +1,0 @@
-grid_search:
-    models: ["linear_svm", "logreg"]
-    n_concepts: [0, 500, 5000, 10000]
-    sentiment_weight: [0.0, 1.0, 10.0]

@@ -9,8 +9,8 @@ from tqdm.auto import tqdm
 import yaml
 
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
-from src.preprocessing.splits import load_cv_splits, load_test_fold
-from src.preprocessing.utils import get_text_clean, get_text_expanded
+from src.utils.splits import load_cv_splits, load_test_fold
+from src.utils.preprocessing import get_text_clean, get_text_expanded
 
 TEXT_REPRESENTATIONS = {
     "text_clean": get_text_clean,
@@ -30,8 +30,9 @@ def main(
     short_name: str,
     seed: int,
     exp_name: str,
-    config_path: Path = Path("configs/traditional.yaml"),
 ):
+  config_path = Path("configs") / short_name / "traditional.yaml"
+
   with open(config_path, "r", encoding="utf-8") as f:
     model_config = yaml.safe_load(f)
 
@@ -84,8 +85,7 @@ def main(
           for model_name, ModelClass in MODEL_REGISTRY.items():
             c_val = model_config[model_name]["BoW"]["C"]
             clf = ModelClass(
-                C=c_val,
-                settings={**base_settings, "features": "BoW"},
+                settings={**base_settings, "features": "BoW", "C": c_val},
             )
             clf.train(X_train, y_train)
             eval_probs[("BoW", model_name)][val_idx] = clf.predict_proba(X_val)
@@ -99,8 +99,7 @@ def main(
           for model_name, ModelClass in MODEL_REGISTRY.items():
             c_val = model_config[model_name]["TF-IDF"]["C"]
             clf = ModelClass(
-                C=c_val,
-                settings={**base_settings, "features": "TF-IDF"},
+                settings={**base_settings, "features": "TF-IDF", "C": c_val},
             )
             clf.train(X_train, y_train)
             eval_probs[("TF-IDF", model_name)][val_idx] = clf.predict_proba(
@@ -115,8 +114,7 @@ def main(
           ModelClass = MODEL_REGISTRY[model_name]
           c_val = model_config[model_name][feat]["C"]
           clf = ModelClass(
-              C=c_val,
-              settings={**base_settings, "features": feat},
+              settings={**base_settings, "features": feat, "C": c_val},
           )
           clf.save_evaluation(
               y_all[eval_slice], probs[eval_slice], name=exp_name
@@ -150,5 +148,6 @@ if __name__ == "__main__":
       eval_slice=eval_slice,
       short_name=args.short_name,
       seed=args.seed,
-      exp_name=f"{exp_name}/cased_vs_uncased",
+      exp_name=f"{args.short_name}/{exp_name}/cased_vs_uncased",
+
   )

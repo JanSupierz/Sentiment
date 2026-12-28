@@ -36,3 +36,8 @@ vaderSentiment
 spacy
 
 statsmodels
+tabulate
+
+# Benchmarking & hardware profiling
+psutil>=5.9
+nvidia-ml-py>=12.535

@@ -8,10 +8,10 @@ from sklearn.svm import SVC
 
 class LinearSVMClassifier(BaseModel):
 
-    def __init__(self, C=1.0, settings: dict | None = None):
+    def __init__(self, settings: dict | None = None):
         super().__init__("linear_svm", settings=settings)
         self.n_jobs = 5
-        self.base_model = LinearSVC(C=C, max_iter=10000, random_state=settings["seed"])
+        self.base_model = LinearSVC(C=settings["C"], max_iter=10000, random_state=settings["seed"])
         self.model = CalibratedClassifierCV(self.base_model, n_jobs=self.n_jobs)
 
     def train(self, X, y):
@@ -25,10 +25,10 @@ class LinearSVMClassifier(BaseModel):
 
 class RbfSVMClassifier(BaseModel):
 
-    def __init__(self, C=1.0, gamma='scale', max_iter=10000, settings: dict | None = None):
+    def __init__(self, gamma='scale', max_iter=10000, settings: dict | None = None):
         super().__init__("rbf_svm", settings=settings)
         self.n_jobs = 5
-        self.svm = SVC(C=C, kernel='rbf', gamma=gamma, probability=False, random_state=settings["seed"], verbose=True, max_iter=max_iter)
+        self.svm = SVC(C=settings["C"], kernel='rbf', gamma=gamma, probability=False, random_state=settings["seed"], verbose=True, max_iter=max_iter)
         self.model = CalibratedClassifierCV(self.svm, n_jobs=self.n_jobs)
 
     def train(self, X, y):
@@ -42,10 +42,10 @@ class RbfSVMClassifier(BaseModel):
 
 class LogisticRegressionClassifier(BaseModel):
 
-    def __init__(self, C=1.0, settings: dict | None = None):
+    def __init__(self, settings: dict | None = None):
         super().__init__("lr", settings = settings)
         self.n_jobs = 5
-        self.lr = LogisticRegression(C=C, max_iter=1000, solver='lbfgs', random_state=settings["seed"])
+        self.lr = LogisticRegression(C=settings["C"], max_iter=1000, solver='lbfgs', random_state=settings["seed"])
         self.model = CalibratedClassifierCV(self.lr, n_jobs=self.n_jobs)
 
     def train(self, X, y):

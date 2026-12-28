@@ -11,7 +11,7 @@ import pandas as pd
 import seaborn as sns
 import yaml
 
-from src.preprocessing.splits import load_cv_splits
+from src.utils.splits import load_cv_splits
 from src.utils.paths import FIGURES_DIR, RESULTS_DIR
 
 sns.set_theme(style="whitegrid", context="paper", font_scale=1.2)

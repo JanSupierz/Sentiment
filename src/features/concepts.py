@@ -11,7 +11,7 @@ from scipy.sparse import csr_matrix
 from sklearn.tree import DecisionTreeClassifier
 import yaml
 
-from src.preprocessing.utils import split_documents_to_sentences
+from src.utils.preprocessing import split_documents_to_sentences
 from src.utils.paths import PROJECT_ROOT
 
 CONFIG_PATH = Path("configs/bert.yaml")
