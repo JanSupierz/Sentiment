@@ -5,7 +5,7 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfTransformer
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.conceptss import (
     build_concept_count_matrix,
     list_saved_concepts,
     load_concept_centroids,

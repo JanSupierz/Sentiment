@@ -531,7 +531,8 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
     dev_ds, folds = load_cv_splits(
         short_name=short_name, seed=seed, n_splits=n_splits
     )
-    y_true = np.asarray(dev_ds["label"], dtype=np.int32)
+    eval_slice = folds[0][1] if n_splits == 1 else slice(None)
+    y_true = np.asarray(dev_ds["label"], dtype=np.int32)[eval_slice]
     n_samples = len(y_true)
 
     bert_runs = load_runs(
@@ -624,12 +625,18 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
     winner_probs = runs_by_label[winner_name]["probs"]
     se_row = select_threshold(curves_by_label[winner_name], n_samples, use_1se=True)
 
-    cv_max = validate_threshold_oof(
-        winner_probs, bert_preds, y_true, folds, use_1se=False
-    )
-    cv_1se = validate_threshold_oof(
-        winner_probs, bert_preds, y_true, folds, use_1se=True
-    )
+    if n_splits > 1:
+        cv_max = validate_threshold_oof(
+            winner_probs, bert_preds, y_true, folds, use_1se=False
+        )
+        cv_1se = validate_threshold_oof(
+            winner_probs, bert_preds, y_true, folds, use_1se=True
+        )
+        cv_max_str = f" | CV folds: {cv_max['hybrid_acc_mean']:.2%} ± {cv_max['hybrid_acc_std']:.2%}"
+        cv_1se_str = f" | CV folds: {cv_1se['hybrid_acc_mean']:.2%} ± {cv_1se['hybrid_acc_std']:.2%}"
+    else:
+        cv_max_str = ""
+        cv_1se_str = ""
 
     print(
         f"\nCASCADE OPTIMIZATION WINNER: {winner_name} "
@@ -639,15 +646,13 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
         f"[Max-Acc] OOF Acc: {max_row['Hybrid_Accuracy']:.2%} "
         f"({max_row['Hybrid_Accuracy'] - bert_global_acc:+.2%}) | "
         f"Cutoff: {max_row['Certainty_Threshold']:.2%} | "
-        f"Delegated: {max_row['Delegated']:.2%} | "
-        f"CV folds: {cv_max['hybrid_acc_mean']:.2%} ± {cv_max['hybrid_acc_std']:.2%}"
+        f"Delegated: {max_row['Delegated']:.2%}{cv_max_str}"
     )
     print(
         f"[1-SE]    OOF Acc: {se_row['Hybrid_Accuracy']:.2%} "
         f"({se_row['Hybrid_Accuracy'] - bert_global_acc:+.2%}) | "
         f"Cutoff: {se_row['Certainty_Threshold']:.2%} | "
-        f"Delegated: {se_row['Delegated']:.2%} | "
-        f"CV folds: {cv_1se['hybrid_acc_mean']:.2%} ± {cv_1se['hybrid_acc_std']:.2%}"
+        f"Delegated: {se_row['Delegated']:.2%}{cv_1se_str}"
     )
     print(f"-> Saved cascade OOF evaluations to: {RESULTS_DIR / exp_name}")
     print(f"-> Saved cascade thresholds config to: {config_path}\n")

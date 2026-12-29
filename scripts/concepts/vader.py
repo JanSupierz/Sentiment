@@ -5,7 +5,7 @@ import json
 import numpy as np
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     MIN_VADER_GROUP_FRAC,
     VADER_GROUPS,
     allocate_clusters_per_group,

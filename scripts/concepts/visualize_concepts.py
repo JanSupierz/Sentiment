@@ -10,7 +10,7 @@ from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfTransformer, TfidfVectorizer
 from sklearn.manifold import TSNE
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     POLARITY_QUESTION_GROUPS,
     VADER_GROUPS,
     load_concept_centroids,

@@ -39,7 +39,7 @@ def main(
     dev_ds, folds = load_cv_splits(
         short_name=short_name, seed=seed, n_splits=n_splits
     )
-
+    eval_slice = folds[0][1] if n_splits == 1 else slice(None)
     texts = [get_text_clean(t) for t in dev_ds["text"]]
     y_all = np.asarray(dev_ds["label"], dtype=np.int32)
     oof_probs = np.empty(len(y_all), dtype=float)
@@ -91,7 +91,9 @@ def main(
         oof_probs[val_idx] = model.predict_proba(X_val)
 
         if fold_idx == n_splits:
-            model.save_evaluation(y_all, oof_probs, name=exp_name)
+            model.save_evaluation(
+                y_all[eval_slice], oof_probs[eval_slice], name=exp_name
+            )
 
         del model
         gc.collect()

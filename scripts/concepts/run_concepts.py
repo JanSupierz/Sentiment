@@ -5,7 +5,7 @@ import json
 import numpy as np
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     fit_spherical_kmeans,
     get_concepts_dir,
     get_or_build_sentence_embeddings,

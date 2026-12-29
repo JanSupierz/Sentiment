@@ -128,14 +128,15 @@ if __name__ == "__main__":
   )
   parser.add_argument("--seed", type=int, required=True)
   parser.add_argument("--mode", type=str, required=True, choices=["cv", "test"])
+  parser.add_argument("--n_splits", type=int, default=5)
   args = parser.parse_args()
 
   if args.mode == "cv":
-    n_splits = 5
+    n_splits = args.n_splits
     dataset, folds = load_cv_splits(
         short_name=args.short_name, seed=args.seed, n_splits=n_splits
     )
-    eval_slice = slice(None)
+    eval_slice = folds[0][1] if n_splits == 1 else slice(None)
     exp_name = f"{args.mode}{n_splits}"
   else:
     dataset, folds = load_test_fold(short_name=args.short_name)

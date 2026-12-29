@@ -5,7 +5,7 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfTransformer
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     MIN_VADER_GROUP_FRAC,
     build_vader_concept_count_matrix,
     list_saved_vader_concepts,

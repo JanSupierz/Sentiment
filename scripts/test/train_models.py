@@ -166,7 +166,7 @@ def train_custom_models(
 
     raw_texts = list(dataset["text"])
     token_reps = get_or_build_tokens(
-        short_name=short_name, texts=raw_texts, split_name="test"
+        short_name=short_name, texts=raw_texts, split_name="test", token_types=[FROZEN_TOKEN_TYPE]
     )
     all_tokens = token_reps.pop(FROZEN_TOKEN_TYPE)
     del raw_texts, token_reps

@@ -12,7 +12,7 @@ from sklearn.manifold import TSNE
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     VADER_GROUPS,
     list_saved_concepts,
     list_saved_vader_concepts,

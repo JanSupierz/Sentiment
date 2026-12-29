@@ -481,15 +481,14 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
     summary_df, delta_df = build_combined_table(
         cv_runs, baseline_runs, folds, n_splits=n_splits
     )
-    table_path = tables_dir / f"custom_ablation_{suffix}.csv"
-    fig_path = figures_dir / f"custom_ablation_{suffix}"
+    table_path = tables_dir / f"custom_{suffix}.csv"
+    fig_path = figures_dir / f"custom_{suffix}"
 
     summary_df.to_csv(table_path, index=False)
     plot_combined_ablation(delta_df, fig_path, n_splits=n_splits)
 
     print(f"Saved table:  {table_path}")
     print(f"Saved figure: {fig_path}.png / .pdf\n")
-    print(summary_df.to_string(index=False))
 
 
 if __name__ == "__main__":

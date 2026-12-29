@@ -5,7 +5,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     MIN_VADER_GROUP_FRAC,
     VADER_GROUPS,
     fit_vader_thresholds,

@@ -5,7 +5,7 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfTransformer
 from tqdm.auto import tqdm
 
-from src.features.concepts import (
+from scripts.concepts.concepts import (
     DEFAULT_QUEST_CLUSTER_FRAC,
     MIN_VADER_GROUP_FRAC,
     POLARITY_QUESTION_GROUPS,

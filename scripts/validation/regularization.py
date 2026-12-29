@@ -121,22 +121,29 @@ def compute_metrics(
       probs_cv = cv_data["probs"]
       preds_cv = (probs_cv > 0.5).astype(int)
 
-      # Compute metrics strictly per fold to avoid OOF pooling bias
-      fold_aurcs = [
-          compute_aurc(y_cv[val_idx], probs_cv[val_idx])
-          for _, val_idx in folds
-      ]
-      fold_accs = [
-          accuracy_score(y_cv[val_idx], preds_cv[val_idx])
-          for _, val_idx in folds
-      ]
-      fold_f1s = [
-          f1_score(y_cv[val_idx], preds_cv[val_idx], average="macro")
-          for _, val_idx in folds
-      ]
+      if n_folds == 1:
+        fold_aurcs = [compute_aurc(y_cv, probs_cv)]
+        fold_accs = [accuracy_score(y_cv, preds_cv)]
+        fold_f1s = [f1_score(y_cv, preds_cv, average="macro")]
+        aurc_std = acc_std = f1_std = 0.0
+      else:
+        fold_aurcs = [
+            compute_aurc(y_cv[val_idx], probs_cv[val_idx])
+            for _, val_idx in folds
+        ]
+        fold_accs = [
+            accuracy_score(y_cv[val_idx], preds_cv[val_idx])
+            for _, val_idx in folds
+        ]
+        fold_f1s = [
+            f1_score(y_cv[val_idx], preds_cv[val_idx], average="macro")
+            for _, val_idx in folds
+        ]
+        aurc_std = float(np.std(fold_aurcs, ddof=1) * 100)
+        acc_std = float(np.std(fold_accs, ddof=1) * 100)
+        f1_std = float(np.std(fold_f1s, ddof=1) * 100)
 
       aurc_mean = float(np.mean(fold_aurcs) * 100)
-      aurc_std = float(np.std(fold_aurcs, ddof=1) * 100)
       aurc_se = float(aurc_std / np.sqrt(n_folds))
 
       family_records.append({
@@ -146,9 +153,9 @@ def compute_metrics(
           "cv_aurc_std": aurc_std,
           "cv_aurc_se": aurc_se,
           "cv_acc_mean": float(np.mean(fold_accs) * 100),
-          "cv_acc_std": float(np.std(fold_accs, ddof=1) * 100),
+          "cv_acc_std": acc_std,
           "cv_f1_mean": float(np.mean(fold_f1s) * 100),
-          "cv_f1_std": float(np.std(fold_f1s, ddof=1) * 100),
+          "cv_f1_std": f1_std,
           "is_within_1se": False,
           "is_selected": False,
       })
@@ -410,14 +417,14 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
   tables_dir.mkdir(parents=True, exist_ok=True)
   table_path = (
       tables_dir
-      / f"regularization_aurc_1se_{short_name}_seed{seed}_cv{n_splits}.csv"
+      / f"regularization_{short_name}_seed{seed}_cv{n_splits}.csv"
   )
   summary_df.to_csv(table_path, index=False)
 
   fig_path = (
       RESULTS_DIR
       / "figures"
-      / f"regularization_aurc_1se_{short_name}_seed{seed}_cv{n_splits}"
+      / f"regularization_{short_name}_seed{seed}_cv{n_splits}"
   )
   plot_regularization_sensitivity(
       metrics_df, fig_path, short_name, n_splits=n_splits
