@@ -447,10 +447,6 @@ def plot_regularization_sensitivity(
     )
   else:
     ax.set_ylabel(rf"{n_splits}-fold CV AURC ($\times 10^{{-2}}$, $\downarrow$)")
-    ax.set_title(
-        f"Regularization Sensitivity — AURC ({short_name.upper()}, "
-        f"{n_splits}-fold CV, 1-SE Rule)"
-    )
 
   ax.grid(True, which="major", linestyle="--", linewidth=0.5, alpha=0.45)
   ax.spines["top"].set_visible(False)

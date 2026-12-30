@@ -491,7 +491,7 @@ def run_cascade_once(
         # 1. Uncached tokenization + pruned CountVectorizer (+ optional TF-IDF)
         t0 = time.perf_counter()
         if pool is not None:
-            chunks = _split_chunks(raw_texts, n_workers * 16)
+            chunks = _split_chunks(raw_texts, n_workers * 8)
             X_parts = list(pool.map(worker_prep_and_vec, chunks))
             X_test = sparse_vstack(X_parts, format="csr")
         else:
