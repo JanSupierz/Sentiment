@@ -49,7 +49,6 @@ models/
 plots/
 tables/
 cache/
-configs/
 
 # Jupyter Notebook hidden files
 .ipynb_checkpoints/

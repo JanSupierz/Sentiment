@@ -27,7 +27,7 @@ BE_FORMS = frozenset({
 })
 HAVE_FORMS = frozenset({"have", "has", "had", "having"})
 DO_FORMS = frozenset({"do", "does", "did", "doing"})
-DET_TAGS = frozenset({"DT", "PDT", "WDT"})
+DET_TAGS = frozenset({"DT", "PDT", "WDT", "PRP$"})
 CLAUSE_BOUNDARY_TAGS = frozenset({".", ",", ":", ";", "CC"})
 
 ALL_TOKEN_TYPES = [

@@ -10,8 +10,8 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, f1_score
 import yaml
 
-from src.utils.splits import load_cv_splits
 from src.utils.paths import RESULTS_DIR
+from src.utils.splits import load_cv_splits
 from src.utils.statistics import compute_aurc
 
 FAMILIES = [
@@ -48,7 +48,7 @@ def save_best_config_yaml(
     metrics_df: pd.DataFrame,
     config_path: Path,
 ) -> None:
-  """Save the classic 1-SE C* (smallest C within min + 1 SE) to YAML."""
+  """Save the selected C* (1-SE for CV, min AURC for holdout) to YAML."""
   if config_path.exists():
     with open(config_path, "r", encoding="utf-8") as f:
       loaded = yaml.safe_load(f)
@@ -73,23 +73,29 @@ def save_best_config_yaml(
 def load_experiment_runs(
     exp_dir: Path, short_name: str, seed: int
 ) -> dict[tuple, dict]:
-  """Load per-run CV predictions matching the dataset, seed, and C sweep."""
+  """Load per-run predictions matching dataset, seed, and C sweep."""
   settings_dir = exp_dir / "settings"
   preds_dir = exp_dir / "raw_predictions"
   runs = {}
 
-  for settings_path in settings_dir.glob("*.json"):
+  for settings_path in sorted(
+      settings_dir.glob("*.json"), key=lambda p: p.stat().st_mtime
+  ):
     with open(settings_path, "r", encoding="utf-8") as f:
       cfg = json.load(f)
 
     if cfg.get("dataset") != short_name or cfg.get("seed") != seed:
       continue
-    if "C" not in cfg:
+    if "C" not in cfg or "features" not in cfg:
       continue
 
     run_id = settings_path.stem
+    pred_path = preds_dir / f"{run_id}.csv"
+    if not pred_path.exists():
+      continue
+
     model_name = run_id.rsplit("_", 1)[0]
-    pred_df = pd.read_csv(preds_dir / f"{run_id}.csv")
+    pred_df = pd.read_csv(pred_path)
 
     key = (model_name, cfg["features"], float(cfg["C"]))
     runs[key] = {
@@ -102,10 +108,11 @@ def load_experiment_runs(
 
 def compute_metrics(
     cv_runs: dict[tuple, dict],
-    folds: list[tuple[np.ndarray, np.ndarray]],
+    folds: list[tuple[np.ndarray, np.ndarray] | None],
 ) -> pd.DataFrame:
-  """Compute per-fold CV metrics and classic 1-SE selection."""
+  """Compute CV (1-SE selection) or holdout (min AURC selection) metrics."""
   n_folds = len(folds)
+  is_holdout = n_folds == 1
   records = []
 
   for model_key, feat_key, family_label in FAMILIES:
@@ -121,7 +128,7 @@ def compute_metrics(
       probs_cv = cv_data["probs"]
       preds_cv = (probs_cv > 0.5).astype(int)
 
-      if n_folds == 1:
+      if is_holdout:
         fold_aurcs = [compute_aurc(y_cv, probs_cv)]
         fold_accs = [accuracy_score(y_cv, preds_cv)]
         fold_f1s = [f1_score(y_cv, preds_cv, average="macro")]
@@ -144,11 +151,12 @@ def compute_metrics(
         f1_std = float(np.std(fold_f1s, ddof=1) * 100)
 
       aurc_mean = float(np.mean(fold_aurcs) * 100)
-      aurc_se = float(aurc_std / np.sqrt(n_folds))
+      aurc_se = 0.0 if is_holdout else float(aurc_std / np.sqrt(n_folds))
 
       family_records.append({
           "family": family_label,
           "c_val": c_val,
+          "n_folds": n_folds,
           "cv_aurc_mean": aurc_mean,
           "cv_aurc_std": aurc_std,
           "cv_aurc_se": aurc_se,
@@ -165,7 +173,7 @@ def compute_metrics(
 
     fam_df = pd.DataFrame(family_records)
 
-    # Find empirical minimum CV AURC (break ties by higher ACC, then smaller C)
+    # Empirical minimum AURC (break ties by higher ACC, then smaller C)
     min_idx = (
         fam_df.dropna(subset=["cv_aurc_mean"])
         .sort_values(
@@ -174,27 +182,42 @@ def compute_metrics(
         )
         .index[0]
     )
-    threshold_1se = float(
-        fam_df.loc[min_idx, "cv_aurc_mean"] + fam_df.loc[min_idx, "cv_aurc_se"]
-    )
-    fam_df["is_within_1se"] = fam_df["cv_aurc_mean"] <= threshold_1se + 1e-12
 
-    # Classic 1-SE rule: select the strongest regularization (smallest C)
-    # whose CV AURC is within one standard error of the minimum
-    selected_idx = (
-        fam_df[fam_df["is_within_1se"]]
-        .sort_values(by="c_val", ascending=True)
-        .index[0]
-    )
-    fam_df.loc[selected_idx, "is_selected"] = True
+    if is_holdout:
+      # Holdout validation (cv1): no cross-fold SE, pick minimum directly
+      fam_df.loc[min_idx, "is_selected"] = True
+    else:
+      threshold_1se = float(
+          fam_df.loc[min_idx, "cv_aurc_mean"]
+          + fam_df.loc[min_idx, "cv_aurc_se"]
+      )
+      fam_df["is_within_1se"] = fam_df["cv_aurc_mean"] <= threshold_1se + 1e-12
+
+      # Classic 1-SE rule: select the strongest regularization (smallest C)
+      # whose CV AURC is within one standard error of the minimum
+      selected_idx = (
+          fam_df[fam_df["is_within_1se"]]
+          .sort_values(by="c_val", ascending=True)
+          .index[0]
+      )
+      fam_df.loc[selected_idx, "is_selected"] = True
 
     records.extend(fam_df.to_dict(orient="records"))
 
   return pd.DataFrame(records)
 
 
-def build_summary_table(metrics_df: pd.DataFrame) -> pd.DataFrame:
-  """Build minimal 4-row summary table with per-fold CV metrics."""
+def build_summary_table(
+    metrics_df: pd.DataFrame, n_splits: int | None = None
+) -> pd.DataFrame:
+  """Build minimal 4-row summary table for CV or holdout validation."""
+  if n_splits is None:
+    n_splits = (
+        int(metrics_df["n_folds"].iloc[0])
+        if not metrics_df.empty and "n_folds" in metrics_df.columns
+        else 5
+    )
+  is_holdout = n_splits == 1
   rows = []
 
   for _, _, family_label in FAMILIES:
@@ -203,19 +226,28 @@ def build_summary_table(metrics_df: pd.DataFrame) -> pd.DataFrame:
       continue
 
     chosen = sub[sub["is_selected"]].iloc[0]
-    rows.append({
-        "Model / Features": family_label,
-        "C*": _format_c_power_of_two(chosen["c_val"]),
-        "CV AURC (x1e-2, ↓)": (
-            f"{chosen['cv_aurc_mean']:.2f} ± {chosen['cv_aurc_std']:.2f}"
-        ),
-        "CV Acc (%, ↑)": (
-            f"{chosen['cv_acc_mean']:.2f} ± {chosen['cv_acc_std']:.2f}"
-        ),
-        "CV Macro F1 (%, ↑)": (
-            f"{chosen['cv_f1_mean']:.2f} ± {chosen['cv_f1_std']:.2f}"
-        ),
-    })
+    if is_holdout:
+      rows.append({
+          "Model / Features": family_label,
+          "C*": _format_c_power_of_two(chosen["c_val"]),
+          "Val AURC (x1e-2, ↓)": f"{chosen['cv_aurc_mean']:.2f}",
+          "Val Acc (%, ↑)": f"{chosen['cv_acc_mean']:.2f}",
+          "Val Macro F1 (%, ↑)": f"{chosen['cv_f1_mean']:.2f}",
+      })
+    else:
+      rows.append({
+          "Model / Features": family_label,
+          "C*": _format_c_power_of_two(chosen["c_val"]),
+          "CV AURC (x1e-2, ↓)": (
+              f"{chosen['cv_aurc_mean']:.2f} ± {chosen['cv_aurc_std']:.2f}"
+          ),
+          "CV Acc (%, ↑)": (
+              f"{chosen['cv_acc_mean']:.2f} ± {chosen['cv_acc_std']:.2f}"
+          ),
+          "CV Macro F1 (%, ↑)": (
+              f"{chosen['cv_f1_mean']:.2f} ± {chosen['cv_f1_std']:.2f}"
+          ),
+      })
 
   return pd.DataFrame(rows)
 
@@ -226,7 +258,9 @@ def plot_regularization_sensitivity(
     short_name: str,
     n_splits: int = 5,
 ) -> None:
-  """Plot CV AURC sensitivity over C with +/- 1 SE bands and classic 1-SE C*."""
+  """Plot AURC sensitivity over C for CV (1-SE) or holdout (min AURC)."""
+  is_holdout = n_splits == 1
+
   plt.rcParams.update({
       "font.family": "sans-serif",
       "font.size": 10,
@@ -264,10 +298,9 @@ def plot_regularization_sensitivity(
     style = PLOT_STYLES[family_label]
     x = sub["c_val"].to_numpy()
     y = sub["cv_aurc_mean"].to_numpy()
-    se = sub["cv_aurc_se"].to_numpy()
     chosen_row = sub[sub["is_selected"]].iloc[0]
 
-    # Plot line only; markers are drawn separately by 1-SE status
+    # Plot line only; markers are drawn separately below
     ax.plot(
         x,
         y,
@@ -276,39 +309,54 @@ def plot_regularization_sensitivity(
         linewidth=1.8,
         zorder=2,
     )
-    # Shaded band representing +/- 1 standard error across CV folds
-    ax.fill_between(
-        x, y - se, y + se, color=style["color"], alpha=0.18, zorder=1
-    )
 
-    # Points outside 1-SE -> filled markers
-    out_mask = ~sub["is_within_1se"]
-    if out_mask.any():
-      ax.scatter(
-          sub.loc[out_mask, "c_val"],
-          sub.loc[out_mask, "cv_aurc_mean"],
-          color=style["color"],
-          edgecolor="none",
-          marker=style["marker"],
-          s=28,
-          zorder=3,
+    if is_holdout:
+      non_sel_mask = ~sub["is_selected"]
+      if non_sel_mask.any():
+        ax.scatter(
+            sub.loc[non_sel_mask, "c_val"],
+            sub.loc[non_sel_mask, "cv_aurc_mean"],
+            color=style["color"],
+            edgecolor="none",
+            marker=style["marker"],
+            s=28,
+            zorder=3,
+        )
+    else:
+      se = sub["cv_aurc_se"].to_numpy()
+      # Shaded band representing +/- 1 standard error across CV folds
+      ax.fill_between(
+          x, y - se, y + se, color=style["color"], alpha=0.18, zorder=1
       )
 
-    # Points within 1-SE (excluding selected C*) -> unfilled (hollow) markers
-    in_mask = sub["is_within_1se"] & (~sub["is_selected"])
-    if in_mask.any():
-      ax.scatter(
-          sub.loc[in_mask, "c_val"],
-          sub.loc[in_mask, "cv_aurc_mean"],
-          facecolor="white",
-          edgecolor=style["color"],
-          linewidth=1.4,
-          marker=style["marker"],
-          s=32,
-          zorder=4,
-      )
+      # Points outside 1-SE -> filled markers
+      out_mask = ~sub["is_within_1se"]
+      if out_mask.any():
+        ax.scatter(
+            sub.loc[out_mask, "c_val"],
+            sub.loc[out_mask, "cv_aurc_mean"],
+            color=style["color"],
+            edgecolor="none",
+            marker=style["marker"],
+            s=28,
+            zorder=3,
+        )
 
-    # Highlight the classic 1-SE selected C* with a star marker
+      # Points within 1-SE (excluding selected C*) -> unfilled (hollow) markers
+      in_mask = sub["is_within_1se"] & (~sub["is_selected"])
+      if in_mask.any():
+        ax.scatter(
+            sub.loc[in_mask, "c_val"],
+            sub.loc[in_mask, "cv_aurc_mean"],
+            facecolor="white",
+            edgecolor=style["color"],
+            linewidth=1.4,
+            marker=style["marker"],
+            s=32,
+            zorder=4,
+        )
+
+    # Highlight the selected C* with a star marker
     ax.scatter(
         chosen_row["c_val"],
         chosen_row["cv_aurc_mean"],
@@ -333,42 +381,57 @@ def plot_regularization_sensitivity(
         )
     )
 
-  # Proxy handles for the +/- 1 SE band and marker semantics
-  legend_handles.extend([
-      Patch(facecolor="#666666", alpha=0.22, label=r"$\pm 1$ SE (CV)"),
-      Line2D(
-          [],
-          [],
-          color="none",
-          marker="o",
-          markerfacecolor="#444444",
-          markeredgecolor="none",
-          markersize=5.5,
-          label="Outside 1-SE",
-      ),
-      Line2D(
-          [],
-          [],
-          color="none",
-          marker="o",
-          markerfacecolor="white",
-          markeredgecolor="#444444",
-          markeredgewidth=1.4,
-          markersize=5.5,
-          label="Within 1-SE",
-      ),
-      Line2D(
-          [],
-          [],
-          color="none",
-          marker="*",
-          markerfacecolor="#444444",
-          markeredgecolor="black",
-          markeredgewidth=0.8,
-          markersize=10,
-          label=r"Selected $C^*$ (1-SE rule)",
-      ),
-  ])
+  if is_holdout:
+    legend_handles.append(
+        Line2D(
+            [],
+            [],
+            color="none",
+            marker="*",
+            markerfacecolor="#444444",
+            markeredgecolor="black",
+            markeredgewidth=0.8,
+            markersize=10,
+            label=r"Selected $C^*$ (min AURC)",
+        )
+    )
+  else:
+    # Proxy handles for the +/- 1 SE band and marker semantics
+    legend_handles.extend([
+        Patch(facecolor="#666666", alpha=0.22, label=r"$\pm 1$ SE (CV)"),
+        Line2D(
+            [],
+            [],
+            color="none",
+            marker="o",
+            markerfacecolor="#444444",
+            markeredgecolor="none",
+            markersize=5.5,
+            label="Outside 1-SE",
+        ),
+        Line2D(
+            [],
+            [],
+            color="none",
+            marker="o",
+            markerfacecolor="white",
+            markeredgecolor="#444444",
+            markeredgewidth=1.4,
+            markersize=5.5,
+            label="Within 1-SE",
+        ),
+        Line2D(
+            [],
+            [],
+            color="none",
+            marker="*",
+            markerfacecolor="#444444",
+            markeredgecolor="black",
+            markeredgewidth=0.8,
+            markersize=10,
+            label=r"Selected $C^*$ (1-SE rule)",
+        ),
+    ])
 
   ax.set_xscale("log", base=2)
   unique_c = sorted(metrics_df["c_val"].unique())
@@ -376,11 +439,18 @@ def plot_regularization_sensitivity(
   ax.set_xticklabels([rf"$2^{{{int(round(np.log2(c)))}}}$" for c in unique_c])
 
   ax.set_xlabel("Inverse Regularization Strength ($C$, $\\log_2$ scale)")
-  ax.set_ylabel(rf"{n_splits}-fold CV AURC ($\times 10^{{-2}}$, $\downarrow$)")
-  ax.set_title(
-      f"Regularization Sensitivity — AURC ({short_name.upper()}, "
-      f"{n_splits}-fold CV, 1-SE Rule)"
-  )
+  if is_holdout:
+    ax.set_ylabel(r"Validation AURC ($\times 10^{-2}$, $\downarrow$)")
+    ax.set_title(
+        f"Regularization Sensitivity — AURC ({short_name.upper()}, "
+        "Holdout Validation)"
+    )
+  else:
+    ax.set_ylabel(rf"{n_splits}-fold CV AURC ($\times 10^{{-2}}$, $\downarrow$)")
+    ax.set_title(
+        f"Regularization Sensitivity — AURC ({short_name.upper()}, "
+        f"{n_splits}-fold CV, 1-SE Rule)"
+    )
 
   ax.grid(True, which="major", linestyle="--", linewidth=0.5, alpha=0.45)
   ax.spines["top"].set_visible(False)
@@ -406,18 +476,21 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
       short_name,
       seed,
   )
-  folds = load_cv_splits(
-      short_name=short_name, seed=seed, n_splits=n_splits
-  )[1]
+  folds = (
+      [None]
+      if n_splits == 1
+      else load_cv_splits(short_name=short_name, seed=seed, n_splits=n_splits)[
+          1
+      ]
+  )
 
   metrics_df = compute_metrics(cv_runs, folds)
-  summary_df = build_summary_table(metrics_df)
+  summary_df = build_summary_table(metrics_df, n_splits=n_splits)
 
   tables_dir = RESULTS_DIR / "tables"
   tables_dir.mkdir(parents=True, exist_ok=True)
   table_path = (
-      tables_dir
-      / f"regularization_{short_name}_seed{seed}_cv{n_splits}.csv"
+      tables_dir / f"regularization_{short_name}_seed{seed}_cv{n_splits}.csv"
   )
   summary_df.to_csv(table_path, index=False)
 
@@ -432,8 +505,6 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
 
   print(f"Saved table:       {table_path}")
   print(f"Saved figure:      {fig_path}.png / .pdf\n")
-  print("=== SUMMARY TABLE (Classic 1-SE Rule) ===")
-  print(summary_df.to_string(index=False))
 
   config_path = DEFAULT_CONFIG_DIR / short_name / CONFIG_FILENAME
   save_best_config_yaml(metrics_df, config_path)

@@ -1,7 +1,9 @@
 import argparse
 import gc
 import json
+import os
 from pathlib import Path
+import random
 
 import joblib
 import numpy as np
@@ -11,16 +13,16 @@ from tqdm.auto import tqdm
 import yaml
 
 from src.features.sentiment import SentimentFeatures
-from src.features.vectorizer import build_count_matrix
+from src.features.vectorizer import build_count_matrix, build_pruned_vocabulary
 from src.models.classic import LinearSVMClassifier, LogisticRegressionClassifier
 from src.models.deep import BERTClassifier
-from src.utils.splits import load_test_fold
+from src.utils.paths import PROJECT_ROOT, RESULTS_DIR
 from src.utils.preprocessing import (
     get_or_build_tokens,
     get_text_clean,
     get_text_expanded,
 )
-from src.utils.paths import PROJECT_ROOT, RESULTS_DIR
+from src.utils.splits import load_test_fold
 
 TEXT_REPRESENTATIONS = {
     "text_clean": get_text_clean,
@@ -40,9 +42,6 @@ FEATURE_CONFIG_MAP = {
 FROZEN_TOKEN_TYPE = "tokens_lower"
 TEST_Z_SCORES = [0, 1]
 
-import os
-import random
-
 
 def set_seed(seed: int) -> None:
     os.environ["PYTHONHASHSEED"] = str(seed)
@@ -54,6 +53,7 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+
 
 def train_cased_models(
     dataset,
@@ -68,18 +68,19 @@ def train_cased_models(
     out_dir = models_root / "cased_vs_uncased"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    raw_texts = dataset["text"]
     casing_options = [True, False]
-
     total = (
         len(TEXT_REPRESENTATIONS)
         * len(casing_options)
         * 2
         * len(MODEL_REGISTRY)
     )
+
     with tqdm(total=total, desc="Train cased_vs_uncased", ncols=95) as pbar:
         for rep_name, text_fn in TEXT_REPRESENTATIONS.items():
-            train_texts = [text_fn(raw_texts[i]) for i in train_idx]
+            train_texts = [
+                text_fn(t) for t in dataset.select(train_idx)["text"]
+            ]
 
             for is_lower in casing_options:
                 base_settings = {
@@ -89,13 +90,18 @@ def train_cased_models(
                     "lowercase": is_lower,
                 }
 
-                vectorizer = CountVectorizer(
-                    ngram_range=(1, 3),
-                    min_df=0.0004,
-                    max_df=0.7,
+                vocab = build_pruned_vocabulary(
+                    train_texts,
                     lowercase=is_lower,
                 )
+                vectorizer = CountVectorizer(
+                    ngram_range=(1, 3),
+                    lowercase=is_lower,
+                    vocabulary=vocab,
+                    dtype=np.int32,
+                )
                 X_train = vectorizer.fit_transform(train_texts)
+                del vocab
 
                 # --- BoW Phase ---
                 for model_name, ModelClass in MODEL_REGISTRY.items():
@@ -121,7 +127,8 @@ def train_cased_models(
 
                 # --- TF-IDF Phase ---
                 tfidf = TfidfTransformer()
-                X_train_tfidf = tfidf.fit_transform(X_train)
+                X_train = tfidf.fit_transform(X_train)
+                gc.collect()
 
                 for model_name, ModelClass in MODEL_REGISTRY.items():
                     c_val = model_config[model_name]["TF-IDF"]["C"]
@@ -132,7 +139,7 @@ def train_cased_models(
                             "C": c_val,
                         }
                     )
-                    clf.train(X_train_tfidf, y_train)
+                    clf.train(X_train, y_train)
                     clf.save(out_dir / clf.run_id)
                     joblib.dump(
                         {
@@ -144,7 +151,7 @@ def train_cased_models(
                     )
                     pbar.update(1)
 
-                del vectorizer, tfidf, X_train, X_train_tfidf
+                del vectorizer, tfidf, X_train
                 gc.collect()
 
             del train_texts
@@ -166,7 +173,10 @@ def train_custom_models(
 
     raw_texts = list(dataset["text"])
     token_reps = get_or_build_tokens(
-        short_name=short_name, texts=raw_texts, split_name="test", token_types=[FROZEN_TOKEN_TYPE]
+        short_name=short_name,
+        texts=raw_texts,
+        split_name="test",
+        token_types=[FROZEN_TOKEN_TYPE],
     )
     all_tokens = token_reps.pop(FROZEN_TOKEN_TYPE)
     del raw_texts, token_reps
@@ -175,15 +185,20 @@ def train_custom_models(
     X_train_base, vectorizer = build_count_matrix(train_tokens)
     sf = SentimentFeatures().fit(X_train_base, y_train)
     del all_tokens, train_tokens
+    gc.collect()
 
     total = len(TEST_Z_SCORES) * len(FEATURE_CONFIG_MAP) * len(MODEL_REGISTRY)
     with tqdm(total=total, desc="Train custom (Z=0,1)", ncols=95) as pbar:
-        for z in TEST_Z_SCORES:
+        for z_idx, z in enumerate(TEST_Z_SCORES):
             z_keep_indices = sf.filter_by_zscore(z)
             if not z_keep_indices:
                 raise RuntimeError(f"0 features kept for Z={z}.")
 
             X_train_filtered = X_train_base[:, z_keep_indices]
+            if z_idx == len(TEST_Z_SCORES) - 1:
+                del X_train_base, sf
+                gc.collect()
+
             base_settings = {
                 "dataset": short_name,
                 "seed": seed,
@@ -214,7 +229,8 @@ def train_custom_models(
 
             # --- cTF-IDF Phase ---
             tfidf = TfidfTransformer()
-            X_train_tfidf = tfidf.fit_transform(X_train_filtered)
+            X_train_filtered = tfidf.fit_transform(X_train_filtered)
+            gc.collect()
 
             for model_name, ModelClass in MODEL_REGISTRY.items():
                 c_val = model_config[model_name][FEATURE_CONFIG_MAP["cTF-IDF"]][
@@ -227,7 +243,7 @@ def train_custom_models(
                         "C": c_val,
                     }
                 )
-                clf.train(X_train_tfidf, y_train)
+                clf.train(X_train_filtered, y_train)
                 clf.save(out_dir / clf.run_id)
                 joblib.dump(
                     {
@@ -240,9 +256,10 @@ def train_custom_models(
                 )
                 pbar.update(1)
 
-            del X_train_filtered, X_train_tfidf, tfidf
+            del X_train_filtered, tfidf
+            gc.collect()
 
-    del X_train_base, vectorizer, sf
+    del vectorizer
     gc.collect()
 
 
@@ -281,7 +298,7 @@ def train_bert_model(
         settings=settings,
     )
 
-    X_train = [get_text_clean(dataset["text"][i]) for i in train_idx]
+    X_train = [get_text_clean(t) for t in dataset.select(train_idx)["text"]]
     model.train(
         X_train,
         y_train,
@@ -300,7 +317,7 @@ def train_bert_model(
     with open(save_dir / "settings.json", "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2, default=str)
 
-    del model
+    del model, X_train
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()

@@ -1,0 +1,14 @@
+linear_svm:
+  cTF-IDF:
+    threshold_max: 0.911635
+    threshold_one_se: 0.87183
+  cBoW:
+    threshold_max: 0.991544
+    threshold_one_se: 0.916214
+lr:
+  cTF-IDF:
+    threshold_max: 0.936645
+    threshold_one_se: 0.876908
+  cBoW:
+    threshold_max: 0.985441
+    threshold_one_se: 0.925981

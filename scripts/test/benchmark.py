@@ -549,7 +549,7 @@ def run_cascade_once(
 def _count_bert_tokens(bert_model: BERTClassifier, texts: list[str]) -> int:
     if not texts:
         return 0
-    input_ids, _ = bert_model._encode(texts)
+    input_ids = bert_model._encode(texts)
     return int(sum(len(seq) for seq in input_ids))
 
 

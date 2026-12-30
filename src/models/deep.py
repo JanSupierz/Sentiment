@@ -9,19 +9,15 @@ from src.models.base_model import BaseModel
 
 
 class _TokenDataset(Dataset):
-    def __init__(self, input_ids, attention_masks, labels=None):
+    def __init__(self, input_ids, labels=None):
         self.input_ids = input_ids
-        self.attention_masks = attention_masks
         self.labels = labels
 
     def __len__(self):
         return len(self.input_ids)
 
     def __getitem__(self, idx):
-        item = {
-            "input_ids": self.input_ids[idx],
-            "attention_mask": self.attention_masks[idx],
-        }
+        item = {"input_ids": self.input_ids[idx]}
         if self.labels is not None:
             item["labels"] = int(self.labels[idx])
         return item
@@ -56,49 +52,60 @@ class BERTClassifier(BaseModel):
     def load(cls, path: str, name="bert_loaded", settings: dict | None = None):
         return cls(model_name=path, name=name, settings=settings)
 
-
-    def _encode(self, texts) -> tuple[list[list[int]], list[list[int]]]:
+    def _encode(self, texts, chunk_size: int = 16384) -> list[np.ndarray]:
         """Head+tail truncation: [CLS] + first head_len + last tail_len + [SEP]."""
-        raw_ids = self.tokenizer(
-            list(texts),
-            add_special_tokens=False,
-            truncation=False,
-            return_attention_mask=False,
-        )["input_ids"]
-
         cls_id = self.tokenizer.cls_token_id
         sep_id = self.tokenizer.sep_token_id
         max_tokens = self.max_len - 2
         tail_len = max_tokens - self.head_len
 
-        input_ids, attention_masks = [], []
-        for ids in raw_ids:
-            if len(ids) > max_tokens:
-                ids = ids[: self.head_len] + ids[-tail_len:]
-            seq = [cls_id] + ids + [sep_id]
-            input_ids.append(seq)
-            attention_masks.append([1] * len(seq))
+        input_ids: list[np.ndarray] = []
+        n = len(texts)
+        for start in range(0, n, chunk_size):
+            batch_texts = list(texts[start : start + chunk_size])
+            raw_ids = self.tokenizer(
+                batch_texts,
+                add_special_tokens=False,
+                truncation=False,
+                return_attention_mask=False,
+            )["input_ids"]
 
-        return input_ids, attention_masks
+            for ids in raw_ids:
+                if len(ids) > max_tokens:
+                    ids = ids[: self.head_len] + ids[-tail_len:]
+                seq = [cls_id] + ids + [sep_id]
+                input_ids.append(np.asarray(seq, dtype=np.int32))
 
+        return input_ids
 
-    def _make_loader(self, input_ids, attention_masks, labels=None, batch_size=8, shuffle=False):
-        pad_id = self.tokenizer.pad_token_id
+    def _make_loader(self, input_ids, labels=None, batch_size=8, shuffle=False):
+        pad_id = (
+            self.tokenizer.pad_token_id
+            if self.tokenizer.pad_token_id is not None
+            else 0
+        )
 
         def collate_fn(batch):
+            bs = len(batch)
             max_l = max(len(x["input_ids"]) for x in batch)
-            ids = [x["input_ids"] + [pad_id] * (max_l - len(x["input_ids"])) for x in batch]
-            masks = [x["attention_mask"] + [0] * (max_l - len(x["attention_mask"])) for x in batch]
-            out = {
-                "input_ids": torch.tensor(ids, dtype=torch.long),
-                "attention_mask": torch.tensor(masks, dtype=torch.long),
-            }
+            ids_t = torch.full((bs, max_l), pad_id, dtype=torch.long)
+            masks_t = torch.zeros((bs, max_l), dtype=torch.long)
+            for i, x in enumerate(batch):
+                seq = x["input_ids"]
+                l = len(seq)
+                ids_t[i, :l] = torch.from_numpy(seq)
+                masks_t[i, :l] = 1
+            out = {"input_ids": ids_t, "attention_mask": masks_t}
             if "labels" in batch[0]:
-                out["labels"] = torch.tensor([x["labels"] for x in batch], dtype=torch.long)
+                out["labels"] = torch.tensor(
+                    [x["labels"] for x in batch], dtype=torch.long
+                )
             return out
 
-        ds = _TokenDataset(input_ids, attention_masks, labels)
-        return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, collate_fn=collate_fn)
+        ds = _TokenDataset(input_ids, labels)
+        return DataLoader(
+            ds, batch_size=batch_size, shuffle=shuffle, collate_fn=collate_fn
+        )
 
     def freeze_backbone(self, num_layers_to_freeze: int = 4):
         for layer in self.model.base_model.transformer.layer[:num_layers_to_freeze]:
@@ -119,18 +126,23 @@ class BERTClassifier(BaseModel):
     ):
         seed = (self.settings or {}).get("seed", 42)
         X_train, X_val, y_train, y_val = train_test_split(
-            np.array(X_text),
-            np.array(y),
+            list(X_text),
+            np.asarray(y),
             test_size=validation_split,
             stratify=y,
             random_state=seed,
         )
 
-        tr_ids, tr_mask = self._encode(X_train)
-        va_ids, va_mask = self._encode(X_val)
+        tr_ids = self._encode(X_train)
+        va_ids = self._encode(X_val)
+        del X_train, X_val
 
-        train_loader = self._make_loader(tr_ids, tr_mask, y_train, batch_size=batch_size, shuffle=True)
-        val_loader = self._make_loader(va_ids, va_mask, y_val, batch_size=batch_size * 2, shuffle=False)
+        train_loader = self._make_loader(
+            tr_ids, y_train, batch_size=batch_size, shuffle=True
+        )
+        val_loader = self._make_loader(
+            va_ids, y_val, batch_size=batch_size * 2, shuffle=False
+        )
 
         optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=0.01)
         steps_per_epoch = (len(train_loader) + gradient_accumulation_steps - 1) // gradient_accumulation_steps
@@ -151,7 +163,7 @@ class BERTClassifier(BaseModel):
         for epoch in range(1, epochs + 1):
             # --- Train ---
             self.model.train()
-            train_loss = 0.0
+            train_loss_t = torch.zeros(1, device=self.device)
             optimizer.zero_grad()
 
             for step, batch in enumerate(train_loader):
@@ -162,7 +174,7 @@ class BERTClassifier(BaseModel):
                     scaled_loss = loss / gradient_accumulation_steps
 
                 scaler.scale(scaled_loss).backward()
-                train_loss += loss.item() * len(batch["labels"])
+                train_loss_t += loss.detach() * len(batch["labels"])
 
                 if (step + 1) % gradient_accumulation_steps == 0 or (step + 1) == len(train_loader):
                     scaler.unscale_(optimizer)
@@ -172,23 +184,19 @@ class BERTClassifier(BaseModel):
                     scheduler.step()
                     optimizer.zero_grad()
 
-            train_loss /= len(y_train)
-
             # --- Validation ---
             self.model.eval()
-            val_loss, correct = 0.0, 0
+            val_loss_t = torch.zeros(1, device=self.device)
+            correct = 0
             with torch.no_grad():
                 for batch in val_loader:
                     batch = {k: v.to(self.device) for k, v in batch.items()}
                     with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                         out = self.model(**batch)
-                    val_loss += out.loss.item() * len(batch["labels"])
+                    val_loss_t += out.loss.detach() * len(batch["labels"])
                     preds = out.logits.argmax(dim=1)
                     correct += (preds == batch["labels"]).sum().item()
-            val_loss /= len(y_val)
             val_acc = correct / len(y_val)
-
-            print(f"Epoch {epoch}/{epochs} - loss: {train_loss:.4f} - val_loss: {val_loss:.4f} - val_acc: {val_acc:.4f}")
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
@@ -197,20 +205,17 @@ class BERTClassifier(BaseModel):
             else:
                 no_improve += 1
                 if no_improve >= patience:
-                    print(f"Early stopping at epoch {epoch}.")
                     break
 
         if best_state is not None:
             self.model.load_state_dict({k: v.to(self.device) for k, v in best_state.items()})
 
-
     def predict_proba(self, X_text, batch_size: int = 32):
-        ids, _ = self._encode(X_text)
+        ids = self._encode(X_text)
         n = len(ids)
         if n == 0:
             return np.empty(0, dtype=np.float32)
 
-        # Sort descending: minimal padding + peak VRAM allocated on batch 0
         order = sorted(range(n), key=lambda i: len(ids[i]), reverse=True)
         pad_id = (
             self.tokenizer.pad_token_id
@@ -228,20 +233,16 @@ class BERTClassifier(BaseModel):
                 bs = len(batch_idx)
                 max_l = len(ids[batch_idx[0]])
 
-                batch_ids = [
-                    ids[i] + [pad_id] * (max_l - len(ids[i])) for i in batch_idx
-                ]
-                batch_masks = [
-                    [1] * len(ids[i]) + [0] * (max_l - len(ids[i]))
-                    for i in batch_idx
-                ]
+                input_ids_t = torch.full((bs, max_l), pad_id, dtype=torch.long)
+                mask_t = torch.zeros((bs, max_l), dtype=torch.long)
+                for row_i, idx in enumerate(batch_idx):
+                    seq = ids[idx]
+                    l = len(seq)
+                    input_ids_t[row_i, :l] = torch.from_numpy(seq)
+                    mask_t[row_i, :l] = 1
 
-                input_ids_t = torch.tensor(
-                    batch_ids, dtype=torch.long, device=self.device
-                )
-                mask_t = torch.tensor(
-                    batch_masks, dtype=torch.long, device=self.device
-                )
+                input_ids_t = input_ids_t.to(self.device)
+                mask_t = mask_t.to(self.device)
 
                 with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                     logits = self.model(

@@ -1,0 +1,10 @@
+lr:
+  BoW:
+    C: 0.0625
+  TF-IDF:
+    C: 8.0
+linear_svm:
+  BoW:
+    C: 0.00390625
+  TF-IDF:
+    C: 0.5

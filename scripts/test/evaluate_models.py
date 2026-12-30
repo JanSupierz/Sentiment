@@ -484,17 +484,19 @@ def build_all_tasks(
             },
         )
 
-    # H5a (2 tasks)
-    for i, (model_key, model_label) in enumerate([("lr", "LR"), ("linear_svm", "SVM")]):
+    # H5 (4 tasks: features + models, Holm m=4)
+    idx = 0
+    for model_key, model_label in [("lr", "LR"), ("linear_svm", "SVM")]:
         bow_run = custom_test[(model_key, "cBoW", FROZEN_TOKEN_TYPE, FROZEN_Z)]
         tfidf_run = custom_test[(model_key, "cTF-IDF", FROZEN_TOKEN_TYPE, FROZEN_Z)]
-        _add("h5a", i, f"{model_label} (Z={FROZEN_Z:g})", "cBoW vs. cTF-IDF", bow_run, tfidf_run)
+        _add("h5", idx, f"{model_label} (Z={FROZEN_Z:g})", "cBoW vs. cTF-IDF", bow_run, tfidf_run)
+        idx += 1
 
-    # H5b (2 tasks)
-    for i, feat_key in enumerate(["cBoW", "cTF-IDF"]):
+    for feat_key in ["cBoW", "cTF-IDF"]:
         lr_run = custom_test[("lr", feat_key, FROZEN_TOKEN_TYPE, FROZEN_Z)]
         svm_run = custom_test[("linear_svm", feat_key, FROZEN_TOKEN_TYPE, FROZEN_Z)]
-        _add("h5b", i, f"{feat_key} (Z={FROZEN_Z:g})", "LR vs. SVM", lr_run, svm_run)
+        _add("h5", idx, f"{feat_key} (Z={FROZEN_Z:g})", "LR vs. SVM", lr_run, svm_run)
+        idx += 1
 
     return tasks
 
@@ -551,7 +553,7 @@ def main(
 
     workers = _default_workers() if n_workers is None else max(1, n_workers)
     grouped: dict[str, list[tuple[int, dict]]] = {
-        k: [] for k in ("h1", "h2", "h3", "h4", "h5a", "h5b")
+        k: [] for k in ("h1", "h2", "h3", "h4", "h5")
     }
 
     with tqdm(
@@ -584,8 +586,7 @@ def main(
         include_selective=False,
         ni_margin=ni_margin,
     )
-    h5a_df = finalize_table(_ordered("h5a"))
-    h5b_df = finalize_table(_ordered("h5b"))
+    h5_df = finalize_table(_ordered("h5"))
 
     out_dir = RESULTS_DIR / "tables" / "hypotheses" / short_name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -601,8 +602,11 @@ def main(
             f"H4: DistilBERT vs. Cascade ({mode_label} from CV, Z={FROZEN_Z:g}, δ={ni_margin:g} pp)",
             h4_df,
         ),
-        ("H5a_cbow_vs_ctfidf", f"H5a: Features (cBoW vs. cTF-IDF, Z={FROZEN_Z:g})", h5a_df),
-        ("H5b_lr_vs_svm", f"H5b: Models (LR vs. SVM, Z={FROZEN_Z:g})", h5b_df),
+        (
+            "H5_features_and_models",
+            f"H5: Features (cBoW vs. cTF-IDF) & Models (LR vs. SVM), Z={FROZEN_Z:g}",
+            h5_df,
+        ),
     ]
 
     md_lines = [
@@ -622,8 +626,8 @@ def main(
     for fname, title, df in tables:
         df.to_csv(out_dir / f"{fname}_{suffix}.csv", index=False)
         disp = _display_df(df)
-        print(f"\n{'=' * 100}\n{title}\n{'=' * 100}")
-        print(disp.to_string(index=False))
+        # print(f"\n{'=' * 100}\n{title}\n{'=' * 100}")
+        # print(disp.to_string(index=False))
 
         md_lines.append(f"\n## {title}\n")
         md_lines.append(disp.to_markdown(index=False))

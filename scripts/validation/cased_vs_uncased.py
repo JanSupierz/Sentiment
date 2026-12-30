@@ -376,7 +376,6 @@ def main(short_name: str, seed: int, n_splits: int = 5) -> None:
 
     print(f"Saved table:  {out_path}")
     print(f"Saved figure: {fig_path}.png / .pdf\n")
-    print(summary_df.to_string(index=False))
 
 
 if __name__ == "__main__":

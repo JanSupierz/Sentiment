@@ -1,6 +1,7 @@
 import argparse
 import gc
 import os
+from pathlib import Path
 import random
 
 import numpy as np
@@ -8,10 +9,8 @@ import torch
 import yaml
 
 from src.models.deep import BERTClassifier
-from src.utils.splits import load_cv_splits
 from src.utils.preprocessing import get_text_clean
-
-from pathlib import Path
+from src.utils.splits import load_cv_splits
 
 
 def set_seed(seed: int) -> None:
@@ -40,9 +39,23 @@ def main(
         short_name=short_name, seed=seed, n_splits=n_splits
     )
     eval_slice = folds[0][1] if n_splits == 1 else slice(None)
-    texts = [get_text_clean(t) for t in dev_ds["text"]]
+
+    texts = [
+        get_text_clean(t)
+        for batch in dev_ds.select_columns(["text"]).iter(batch_size=10_000)
+        for t in batch["text"]
+    ]
     y_all = np.asarray(dev_ds["label"], dtype=np.int32)
-    oof_probs = np.empty(len(y_all), dtype=float)
+    del dev_ds
+
+    oof_probs = np.full(len(y_all), np.nan, dtype=float)
+
+    epochs = int(bert_cfg["epochs"])
+    patience = int(bert_cfg["patience"])
+    batch_size = int(bert_cfg["batch_size"])
+    grad_accum = int(bert_cfg["gradient_accumulation_steps"])
+    warmup_ratio = float(bert_cfg["warmup_ratio"])
+    lr = float(bert_cfg["learning_rate"])
 
     settings = {
         "dataset": short_name,
@@ -50,12 +63,13 @@ def main(
         "n_splits": n_splits,
         "model_name": bert_cfg["model_name"],
         "max_len": int(bert_cfg["max_len"]),
-        "batch_size": int(bert_cfg["batch_size"]),
-        "gradient_accumulation_steps": int(
-            bert_cfg["gradient_accumulation_steps"]
-        ),
-        "warmup_ratio": float(bert_cfg["warmup_ratio"]),
-        "lr": float(bert_cfg["learning_rate"]),
+        "batch_size": batch_size,
+        "gradient_accumulation_steps": grad_accum,
+        "warmup_ratio": warmup_ratio,
+        "lr": lr,
+        "epochs": epochs,
+        "patience": patience,
+        "text_representation": "text_clean",
     }
 
     exp_name = f"{short_name}/cv{n_splits}/bert"
@@ -78,24 +92,28 @@ def main(
         model.train(
             X_train,
             y_train,
-            epochs=int(bert_cfg["epochs"]),
-            batch_size=int(bert_cfg["batch_size"]),
-            lr=float(bert_cfg["learning_rate"]),
-            patience=int(bert_cfg["patience"]),
-            warmup_ratio=float(bert_cfg["warmup_ratio"]),
-            gradient_accumulation_steps=int(
-                bert_cfg["gradient_accumulation_steps"]
-            ),
+            epochs=epochs,
+            batch_size=batch_size,
+            lr=lr,
+            patience=patience,
+            warmup_ratio=warmup_ratio,
+            gradient_accumulation_steps=grad_accum,
         )
 
         oof_probs[val_idx] = model.predict_proba(X_val)
 
         if fold_idx == n_splits:
+            eval_probs = oof_probs[eval_slice]
+            if np.isnan(eval_probs).any():
+                raise ValueError(
+                    "Found NaN values in oof_probs for eval_slice; "
+                    "check CV fold coverage before saving."
+                )
             model.save_evaluation(
-                y_all[eval_slice], oof_probs[eval_slice], name=exp_name
+                y_all[eval_slice], eval_probs, name=exp_name
             )
 
-        del model
+        del X_train, X_val, model
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
