@@ -1,15 +1,38 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import json
-import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from tqdm.auto import tqdm
-import yaml
 
-from src.utils.paths import PROJECT_ROOT, RESULTS_DIR
+from src.utils.artifacts import (
+    default_workers,
+    get_feature_name,
+    get_z_pruning,
+    load_settings,
+    matches_run,
+    model_key_from_stem,
+    read_predictions_csv,
+)
+from src.utils.cascade import (
+    get_cascade_threshold,
+    load_cascade_config,
+    probs_to_preds,
+)
+from src.utils.constants import (
+    BERT_EXP,
+    CASCADE_EXP,
+    CASED_EXP,
+    CUSTOM_EXP,
+    CUSTOM_FAMILIES,
+    FEATURE_TO_BASELINE,
+    FROZEN_TOKEN_TYPE,
+    FROZEN_Z,
+    MODE_LABELS,
+    SKLEARN_FAMILIES,
+)
+from src.utils.paths import RESULTS_DIR
 from src.utils.statistics import (
     compare_paired_predictions,
     format_pvalue,
@@ -18,55 +41,7 @@ from src.utils.statistics import (
     paired_accuracy_non_inferiority,
 )
 
-SKLEARN_FAMILIES = [
-    ("lr", "BoW", "LR / BoW"),
-    ("lr", "TF-IDF", "LR / TF-IDF"),
-    ("linear_svm", "BoW", "SVM / BoW"),
-    ("linear_svm", "TF-IDF", "SVM / TF-IDF"),
-]
-
-CUSTOM_FAMILIES = [
-    ("lr", "cBoW", "LR / cBoW"),
-    ("lr", "cTF-IDF", "LR / cTF-IDF"),
-    ("linear_svm", "cBoW", "SVM / cBoW"),
-    ("linear_svm", "cTF-IDF", "SVM / cTF-IDF"),
-]
-
-FEATURE_TO_BASELINE = {
-    "cBoW": "BoW",
-    "cTF-IDF": "TF-IDF",
-}
-
-MODE_TO_YAML_KEY = {
-    "max_acc": "threshold_max",
-    "one_se": "threshold_one_se",
-}
-
-MODE_LABELS = {
-    "one_se": ("1-SE", "1se"),
-    "max_acc": ("Max-Acc", "max_acc"),
-}
-
-CASED_EXP = "cased_vs_uncased"
-CUSTOM_EXP = "custom"
-BERT_EXP = "bert"
-CASCADE_EXP = "cascade"
-
 EXPANDED_REP = "text_expanded"
-FROZEN_TOKEN_TYPE = "tokens_lower"
-FROZEN_Z = 1.0
-
-
-def _default_workers() -> int:
-    try:
-        import psutil
-
-        phys = psutil.cpu_count(logical=False)
-        if phys:
-            return max(1, int(phys))
-    except ImportError:
-        pass
-    return max(1, (os.cpu_count() or 2) - 1)
 
 
 # =============================================================================
@@ -98,8 +73,8 @@ def compare_pair(
             seed=boot_seed,
         )
     else:
-        base_acc = float(np.mean((p_base > 0.5).astype(int) == y_true) * 100.0)
-        cand_acc = float(np.mean((p_cand > 0.5).astype(int) == y_true) * 100.0)
+        base_acc = float(np.mean(probs_to_preds(p_base) == y_true) * 100.0)
+        cand_acc = float(np.mean(probs_to_preds(p_cand) == y_true) * 100.0)
         p_mc, n01, n10 = mcnemar_test(y_true, p_base, p_cand)
         res = {
             "base_acc": base_acc,
@@ -240,40 +215,11 @@ def finalize_table(
 # =============================================================================
 
 
-def _read_run(pred_path: Path) -> dict:
-    df = pd.read_csv(pred_path)
-    return {
-        "y_true": df["true_label"].to_numpy(dtype=np.int32),
-        "probs": df["probability"].to_numpy(dtype=float),
-    }
-
-
-def _matches_run(cfg: dict, short_name: str, seed: int) -> bool:
-    return (
-        cfg.get("dataset") == short_name
-        and cfg.get("seed") is not None
-        and int(cfg["seed"]) == seed
-    )
-
-
-def load_cascade_config_yaml(short_name: str) -> dict:
-    """Load frozen certainty thresholds from configs/{short_name}/cascade.yaml."""
-    config_path = PROJECT_ROOT / "configs" / short_name / "cascade.yaml"
-    if not config_path.exists():
-        raise FileNotFoundError(
-            f"Missing cascade config: {config_path}. Run cascade optimization first."
-        )
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
 def load_cased_runs(exp_dir: Path, short_name: str, seed: int) -> dict:
     runs = {}
     for sp in sorted((exp_dir / "settings").glob("*.json")):
-        with open(sp, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        cfg = data.get("settings", data)
-        if not _matches_run(cfg, short_name, seed):
+        cfg = load_settings(sp)
+        if not matches_run(cfg, short_name, seed):
             continue
 
         rep = cfg.get("text_representation")
@@ -282,9 +228,9 @@ def load_cased_runs(exp_dir: Path, short_name: str, seed: int) -> dict:
         if rep is None or lower is None or feat is None:
             continue
 
-        model_name = sp.stem.rsplit("_", 1)[0]
+        model_name = model_key_from_stem(sp.stem)
         is_expanded = rep == EXPANDED_REP
-        runs[(model_name, feat, is_expanded, bool(lower))] = _read_run(
+        runs[(model_name, feat, is_expanded, bool(lower))] = read_predictions_csv(
             exp_dir / "raw_predictions" / f"{sp.stem}.csv"
         )
     return runs
@@ -293,20 +239,18 @@ def load_cased_runs(exp_dir: Path, short_name: str, seed: int) -> dict:
 def load_custom_runs(exp_dir: Path, short_name: str, seed: int) -> dict:
     runs = {}
     for sp in sorted((exp_dir / "settings").glob("*.json")):
-        with open(sp, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        cfg = data.get("settings", data)
-        if not _matches_run(cfg, short_name, seed):
+        cfg = load_settings(sp)
+        if not matches_run(cfg, short_name, seed):
             continue
 
-        z_raw = cfg.get("Z-pruning", cfg.get("Z-prunning"))
-        feat = cfg.get("features", cfg.get("variant"))
+        z_val = get_z_pruning(cfg)
+        feat = get_feature_name(cfg)
         tok = cfg.get("token_type")
-        if z_raw is None or feat is None or tok != FROZEN_TOKEN_TYPE:
+        if z_val is None or feat is None or tok != FROZEN_TOKEN_TYPE:
             continue
 
-        model_name = sp.stem.rsplit("_", 1)[0]
-        runs[(model_name, feat, tok, float(z_raw))] = _read_run(
+        model_name = model_key_from_stem(sp.stem)
+        runs[(model_name, feat, tok, z_val)] = read_predictions_csv(
             exp_dir / "raw_predictions" / f"{sp.stem}.csv"
         )
     return runs
@@ -315,12 +259,12 @@ def load_custom_runs(exp_dir: Path, short_name: str, seed: int) -> dict:
 def load_bert_run(exp_dir: Path, short_name: str, seed: int) -> dict:
     matched = []
     for sp in sorted((exp_dir / "settings").glob("*.json")):
-        with open(sp, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        cfg = data.get("settings", data)
-        if not _matches_run(cfg, short_name, seed):
+        cfg = load_settings(sp)
+        if not matches_run(cfg, short_name, seed):
             continue
-        matched.append(_read_run(exp_dir / "raw_predictions" / f"{sp.stem}.csv"))
+        matched.append(
+            read_predictions_csv(exp_dir / "raw_predictions" / f"{sp.stem}.csv")
+        )
 
     if not matched:
         raise FileNotFoundError(
@@ -344,39 +288,38 @@ def load_cascade_runs(
             "Run test prediction with --groups cascade first."
         )
 
-    yaml_key = MODE_TO_YAML_KEY[mode]
     runs = {}
     for sp in sorted(settings_dir.glob("*.json")):
-        with open(sp, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        cfg = data.get("settings", data)
-        if not _matches_run(cfg, short_name, seed):
+        cfg = load_settings(sp)
+        if not matches_run(cfg, short_name, seed):
             continue
 
         base_model = cfg.get("base_model")
-        feat = cfg.get("features")
+        feat = get_feature_name(cfg)
         tok = cfg.get("token_type")
-        z_raw = cfg.get("Z-pruning", cfg.get("Z-prunning"))
+        z_val = get_z_pruning(cfg)
         if (
             base_model is None
             or feat is None
             or tok != FROZEN_TOKEN_TYPE
-            or z_raw is None
-            or float(z_raw) != FROZEN_Z
+            or z_val is None
+            or z_val != FROZEN_Z
             or cfg.get("mode") != mode
         ):
             continue
 
-        expected_thr = (
-            (cascade_cfg.get(base_model) or {}).get(feat, {}).get(yaml_key)
-        )
-        c_thr = cfg.get("certainty_threshold")
-        if expected_thr is None or c_thr is None:
-            continue
-        if not np.isclose(float(c_thr), float(expected_thr), atol=1e-6):
+        try:
+            expected_thr = get_cascade_threshold(
+                cascade_cfg, base_model, feat, mode, short_name=short_name
+            )
+        except KeyError:
             continue
 
-        run = _read_run(exp_dir / "raw_predictions" / f"{sp.stem}.csv")
+        c_thr = cfg.get("certainty_threshold")
+        if c_thr is None or not np.isclose(float(c_thr), expected_thr, atol=1e-6):
+            continue
+
+        run = read_predictions_csv(exp_dir / "raw_predictions" / f"{sp.stem}.csv")
         run["certainty_threshold"] = float(c_thr)
         run["delegated_ratio"] = float(cfg["delegated_ratio"])
         runs[(base_model, feat)] = run
@@ -527,7 +470,7 @@ def main(
     n_workers: int | None = None,
 ) -> None:
     test_root = RESULTS_DIR / short_name / "test"
-    cascade_cfg = load_cascade_config_yaml(short_name)
+    cascade_cfg = load_cascade_config(short_name)
 
     cased_test = load_cased_runs(test_root / CASED_EXP, short_name, seed)
     custom_test = load_custom_runs(test_root / CUSTOM_EXP, short_name, seed)
@@ -551,7 +494,7 @@ def main(
         boot_seed,
     )
 
-    workers = _default_workers() if n_workers is None else max(1, n_workers)
+    workers = default_workers() if n_workers is None else max(1, n_workers)
     grouped: dict[str, list[tuple[int, dict]]] = {
         k: [] for k in ("h1", "h2", "h3", "h4", "h5")
     }
@@ -626,9 +569,6 @@ def main(
     for fname, title, df in tables:
         df.to_csv(out_dir / f"{fname}_{suffix}.csv", index=False)
         disp = _display_df(df)
-        # print(f"\n{'=' * 100}\n{title}\n{'=' * 100}")
-        # print(disp.to_string(index=False))
-
         md_lines.append(f"\n## {title}\n")
         md_lines.append(disp.to_markdown(index=False))
 

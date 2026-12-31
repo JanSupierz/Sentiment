@@ -6,32 +6,19 @@ import copy
 import gc
 import json
 import multiprocessing as mp
-import os
 from pathlib import Path
 import platform
 import threading
 import time
 from typing import TYPE_CHECKING
 
+from src.utils.artifacts import default_workers
+from src.utils.constants import CUSTOM_FAMILIES, FROZEN_Z
+
 if TYPE_CHECKING:
     import numpy as np
     from src.models.base_model import BaseModel
     from src.models.deep import BERTClassifier
-
-CUSTOM_FAMILIES = [
-    ("lr", "cBoW", "LR / cBoW"),
-    ("lr", "cTF-IDF", "LR / cTF-IDF"),
-    ("linear_svm", "cBoW", "SVM / cBoW"),
-    ("linear_svm", "cTF-IDF", "SVM / cTF-IDF"),
-]
-
-MODE_TO_YAML_KEY = {
-    "max_acc": "threshold_max",
-    "one_se": "threshold_one_se",
-}
-
-FROZEN_TOKEN_TYPE = "tokens_lower"
-FROZEN_Z = 1.0
 
 
 def _get_psutil():
@@ -54,15 +41,6 @@ def _split_chunks(items: list[str], n_chunks: int) -> list[list[str]]:
         chunks.append(items[start:end])
         start = end
     return chunks
-
-
-def _default_workers() -> int:
-    psutil = _get_psutil()
-    if psutil is not None:
-        phys = psutil.cpu_count(logical=False)
-        if phys:
-            return max(1, int(phys))
-    return max(1, (os.cpu_count() or 2) - 1)
 
 
 def prune_vectorizer(vec, z_keep_indices):
@@ -118,18 +96,6 @@ def _sync_cuda() -> None:
 
     if torch.cuda.is_available():
         torch.cuda.synchronize()
-
-
-def _dir_or_files_size_mb(paths: list[Path]) -> float:
-    total_bytes = 0
-    for path in paths:
-        if path.is_dir():
-            total_bytes += sum(
-                f.stat().st_size for f in path.rglob("*") if f.is_file()
-            )
-        elif path.is_file():
-            total_bytes += path.stat().st_size
-    return total_bytes / (1024.0 ** 2)
 
 
 def get_hardware_metadata(
@@ -323,113 +289,6 @@ def summarize_samples(values: list[float]) -> dict:
 
 
 # =============================================================================
-# Model & config loaders
-# =============================================================================
-
-
-def _matches_run(cfg: dict, short_name: str, seed: int) -> bool:
-    return (
-        cfg.get("dataset") == short_name
-        and cfg.get("seed") is not None
-        and int(cfg["seed"]) == seed
-    )
-
-
-def load_cascade_config_yaml(short_name: str) -> dict:
-    import yaml
-    from src.utils.paths import PROJECT_ROOT
-
-    config_path = PROJECT_ROOT / "configs" / short_name / "cascade.yaml"
-    if not config_path.exists():
-        raise FileNotFoundError(
-            f"Missing cascade config: {config_path}. Run cascade optimization first."
-        )
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def load_bert_artifact(
-    models_root: Path, short_name: str, seed: int
-) -> tuple[BERTClassifier, float]:
-    from src.models.deep import BERTClassifier
-
-    bert_root = models_root / "bert"
-    if not bert_root.exists():
-        raise FileNotFoundError(f"Missing BERT directory: {bert_root}")
-
-    matched_dirs = []
-    for run_dir in sorted(p for p in bert_root.iterdir() if p.is_dir()):
-        sp = run_dir / "settings.json"
-        if not sp.exists():
-            continue
-        with open(sp, "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if _matches_run(settings, short_name, seed):
-            matched_dirs.append((run_dir, settings))
-
-    if not matched_dirs:
-        raise FileNotFoundError(
-            f"No saved BERT model found in {bert_root} for {short_name}, seed={seed}"
-        )
-
-    run_dir, settings = matched_dirs[-1]
-    model = BERTClassifier(
-        model_name=str(run_dir),
-        max_len=int(settings.get("max_len", 512)),
-        name="bert",
-        settings=settings,
-    )
-    disk_mb = _dir_or_files_size_mb([run_dir])
-    return model, disk_mb
-
-
-def load_custom_artifacts(
-    models_root: Path, short_name: str, seed: int
-) -> dict[tuple[str, str], dict]:
-    import joblib
-    from src.models.base_model import BaseModel
-
-    custom_dir = models_root / "custom"
-    if not custom_dir.exists():
-        raise FileNotFoundError(f"Missing custom directory: {custom_dir}")
-
-    allowed = {(m, f) for m, f, _ in CUSTOM_FAMILIES}
-    artifacts: dict[tuple[str, str], dict] = {}
-
-    for model_path in sorted(custom_dir.glob("*.joblib")):
-        if model_path.name.endswith("_pipeline.joblib"):
-            continue
-        with open(model_path.with_suffix(".json"), "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if not _matches_run(settings, short_name, seed):
-            continue
-
-        model_key = model_path.stem.rsplit("_", 1)[0]
-        feat_key = settings.get("features", settings.get("variant"))
-        tok_type = settings.get("token_type")
-        z_raw = settings.get("Z-pruning", settings.get("Z-prunning"))
-
-        if (
-            (model_key, feat_key) not in allowed
-            or tok_type != FROZEN_TOKEN_TYPE
-            or z_raw is None
-            or float(z_raw) != FROZEN_Z
-        ):
-            continue
-
-        pipe_path = custom_dir / f"{model_path.stem}_pipeline.joblib"
-        artifacts[(model_key, feat_key)] = {
-            "clf": BaseModel.load(model_path),
-            "pipe": joblib.load(pipe_path),
-            "disk_mb": _dir_or_files_size_mb(
-                [model_path, pipe_path, model_path.with_suffix(".json")]
-            ),
-        }
-
-    return artifacts
-
-
-# =============================================================================
 # End-to-end single-pass executors
 # =============================================================================
 
@@ -484,6 +343,7 @@ def run_cascade_once(
     import numpy as np
     from scipy.sparse import vstack as sparse_vstack
     from src.features.vectorizer import apply_vectorizer
+    from src.utils.cascade import get_certain_mask
     from src.utils.classical_worker import worker_prep_and_vec
     from src.utils.preprocessing import get_text_clean, tokenize_lower_batch
 
@@ -504,11 +364,7 @@ def run_cascade_once(
 
         # 2. Classical inference + certainty routing
         base_probs = clf.predict_proba(X_test)
-        certainty = np.maximum(base_probs, 1.0 - base_probs)
-        if certainty_threshold >= 1.0:
-            certain_mask = np.zeros_like(certainty, dtype=bool)
-        else:
-            certain_mask = certainty >= certainty_threshold
+        certain_mask = get_certain_mask(base_probs, certainty_threshold)
         delegated_idx = np.flatnonzero(~certain_mask)
         t2 = time.perf_counter()
 
@@ -603,6 +459,12 @@ def main(
     import numpy as np
     import pandas as pd
     from src.features.vectorizer import apply_vectorizer
+    from src.utils.artifacts import load_bert_artifact, load_custom_artifacts
+    from src.utils.cascade import (
+        get_cascade_threshold,
+        load_cascade_config,
+        probs_to_preds,
+    )
     from src.utils.classical_worker import worker_init
     from src.utils.energy_monitor import get_nvml, get_rapl
     from src.utils.paths import RESULTS_DIR
@@ -619,7 +481,6 @@ def main(
             "will be incomplete. Install with `pip install psutil`."
         )
 
-    # Pre-initialize hardware energy sensors outside timed runs
     _, nvml_handle = get_nvml()
     rapl_reader = get_rapl()
     nvml_ok = nvml_handle is not None
@@ -631,7 +492,7 @@ def main(
     if not nvml_ok:
         print("[WARN] Install `nvidia-ml-py` for hardware GPU energy (Wh) profiling.")
 
-    workers = _default_workers() if n_workers is None else max(1, n_workers)
+    workers = default_workers() if n_workers is None else max(1, n_workers)
     mp_method = "forkserver"
 
     dataset, folds = load_test_fold(short_name=short_name)
@@ -641,13 +502,11 @@ def main(
     n_docs = len(raw_texts)
 
     models_root = RESULTS_DIR / short_name / "test" / "models"
-    cascade_cfg = load_cascade_config_yaml(short_name)
-    yaml_key = MODE_TO_YAML_KEY[cascade_mode]
+    cascade_cfg = load_cascade_config(short_name)
 
     bert_model, bert_disk_mb = load_bert_artifact(models_root, short_name, seed)
     custom_artifacts = load_custom_artifacts(models_root, short_name, seed)
 
-    # Pre-count total BERT tokens on full test set (outside timed loop)
     clean_all = [get_text_clean(t) for t in raw_texts]
     total_bert_tokens = _count_bert_tokens(bert_model, clean_all)
     del clean_all
@@ -709,7 +568,7 @@ def main(
 
         delegated_pct = records[0]["delegated_ratio"] * 100.0
         tokens_saved_pct = (1.0 - bert_tokens / total_bert_tokens) * 100.0
-        acc_pct = float(np.mean((probs > 0.5).astype(int) == y_test) * 100.0)
+        acc_pct = float(np.mean(probs_to_preds(probs) == y_test) * 100.0)
         speedup = bert_trim_wall / wall["trimmed_mean"]
         throughput = n_docs / wall["trimmed_mean"]
         latency_ms = (wall["trimmed_mean"] / n_docs) * 1000.0
@@ -751,8 +610,6 @@ def main(
     ]
 
     # 2. Cascade benchmarks for all 4 families
-    # forkserver spawns a clean template interpreter (no torch/transformers)
-    # and preloads classical_worker so workers share read-only pages via CoW.
     _ensure_nltk_resources()
     mp_ctx = mp.get_context(mp_method)
     mp_ctx.set_forkserver_preload(["src.utils.classical_worker"])
@@ -764,14 +621,9 @@ def main(
             raise KeyError(
                 f"Missing saved Z={FROZEN_Z:g} artifact for ({model_key}, {feat_key})."
             )
-        feat_cfg = (cascade_cfg.get(model_key) or {}).get(feat_key)
-        if not feat_cfg or yaml_key not in feat_cfg:
-            raise KeyError(
-                f"Missing '{yaml_key}' for ({model_key}, {feat_key}) "
-                f"in configs/{short_name}/cascade.yaml."
-            )
-
-        c_thr = float(feat_cfg[yaml_key])
+        c_thr = get_cascade_threshold(
+            cascade_cfg, model_key, feat_key, cascade_mode, short_name=short_name
+        )
         art = custom_artifacts[(model_key, feat_key)]
         orig_vec = art["pipe"]["vectorizer"]
         orig_z_keep = art["pipe"]["z_keep_indices"]

@@ -1,77 +1,50 @@
 import argparse
 import gc
-import json
 from pathlib import Path
 
 import joblib
 import numpy as np
 import torch
 from tqdm.auto import tqdm
-import yaml
 
 from src.features.vectorizer import apply_vectorizer
 from src.models.base_model import BaseModel
 from src.models.deep import BERTClassifier
-from src.utils.splits import load_test_fold
+from src.utils.artifacts import (
+    find_matching_bert_runs,
+    get_feature_name,
+    get_z_pruning,
+    is_frozen_custom_run,
+    iter_model_files,
+    load_settings,
+    matches_run,
+    model_key_from_stem,
+)
+from src.utils.cascade import (
+    apply_cascade,
+    get_cascade_threshold,
+    load_cascade_config,
+)
+from src.utils.constants import (
+    BERT_EXP,
+    CASCADE_EXP,
+    CASED_EXP,
+    CUSTOM_EXP,
+    FROZEN_TOKEN_TYPE,
+    FROZEN_Z,
+)
+from src.utils.paths import RESULTS_DIR
 from src.utils.preprocessing import (
     get_or_build_tokens,
     get_text_clean,
     get_text_expanded,
 )
-from src.utils.paths import PROJECT_ROOT, RESULTS_DIR
+from src.utils.splits import load_test_fold
 
 TEXT_REPRESENTATIONS = {
     "text_clean": get_text_clean,
     "text_expanded": get_text_expanded,
 }
-
-ALLOWED_FAMILIES = {
-    ("linear_svm", "cTF-IDF"),
-    ("linear_svm", "cBoW"),
-    ("lr", "cTF-IDF"),
-    ("lr", "cBoW"),
-}
-
-MODE_TO_YAML_KEY = {
-    "max_acc": "threshold_max",
-    "one_se": "threshold_one_se",
-}
-
-FROZEN_TOKEN_TYPE = "tokens_lower"
-FROZEN_Z = 1.0
-
-
-def _matches_run(settings: dict, short_name: str, seed: int) -> bool:
-    return (
-        settings.get("dataset") == short_name
-        and int(settings.get("seed", -1)) == seed
-    )
-
-
-def load_cascade_config_yaml(short_name: str) -> dict:
-    """Load frozen certainty thresholds from configs/{short_name}/cascade.yaml."""
-    config_path = PROJECT_ROOT / "configs" / short_name / "cascade.yaml"
-    if not config_path.exists():
-        raise FileNotFoundError(
-            f"Missing cascade config: {config_path}. Run cascade optimization first."
-        )
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def apply_cascade(
-    base_probs: np.ndarray,
-    bert_probs: np.ndarray,
-    certainty_threshold: float,
-) -> tuple[np.ndarray, float]:
-    """Combine classical and BERT probabilities using a fixed certainty cutoff."""
-    certainty = np.maximum(base_probs, 1.0 - base_probs)
-    if certainty_threshold >= 1.0:
-        certain_mask = np.zeros_like(certainty, dtype=bool)
-    else:
-        certain_mask = certainty >= certainty_threshold
-    casc_probs = np.where(certain_mask, base_probs, bert_probs)
-    return casc_probs, float((~certain_mask).mean())
 
 
 def predict_cased_models(
@@ -82,26 +55,18 @@ def predict_cased_models(
     seed: int,
     models_root: Path,
 ) -> None:
-    model_dir = models_root / "cased_vs_uncased"
-    if not model_dir.exists():
-        raise FileNotFoundError(f"Missing model directory: {model_dir}")
-
-    model_files = [
-        p
-        for p in sorted(model_dir.glob("*.joblib"))
-        if not p.name.endswith("_pipeline.joblib")
-    ]
+    model_dir = models_root / CASED_EXP
+    model_files = iter_model_files(model_dir)
 
     raw_texts = dataset["text"]
     text_cache: dict[str, list[str]] = {}
-    exp_name = f"{short_name}/test/cased_vs_uncased"
+    exp_name = f"{short_name}/test/{CASED_EXP}"
 
     for model_path in tqdm(
         model_files, desc="Predict cased_vs_uncased", ncols=95
     ):
-        with open(model_path.with_suffix(".json"), "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if not _matches_run(settings, short_name, seed):
+        settings = load_settings(model_path.with_suffix(".json"))
+        if not matches_run(settings, short_name, seed):
             continue
 
         rep = settings.get("text_representation")
@@ -120,7 +85,6 @@ def predict_cased_models(
             X_test = pipe["tfidf"].transform(X_test)
 
         clf.evaluate(X_test, y_test, name=exp_name)
-
         del clf, pipe, X_test
 
 
@@ -132,30 +96,25 @@ def predict_custom_models(
     seed: int,
     models_root: Path,
 ) -> dict[tuple[str, str], tuple[np.ndarray, dict]]:
-    model_dir = models_root / "custom"
-    if not model_dir.exists():
-        raise FileNotFoundError(f"Missing model directory: {model_dir}")
-
-    model_files = [
-        p
-        for p in sorted(model_dir.glob("*.joblib"))
-        if not p.name.endswith("_pipeline.joblib")
-    ]
+    model_dir = models_root / CUSTOM_EXP
+    model_files = iter_model_files(model_dir)
 
     raw_texts = list(dataset["text"])
     token_reps = get_or_build_tokens(
-        short_name=short_name, texts=raw_texts, split_name="test", token_types=[FROZEN_TOKEN_TYPE],
+        short_name=short_name,
+        texts=raw_texts,
+        split_name="test",
+        token_types=[FROZEN_TOKEN_TYPE],
     )
     del raw_texts
 
-    exp_name = f"{short_name}/test/custom"
+    exp_name = f"{short_name}/test/{CUSTOM_EXP}"
     token_cache: dict[str, list[list[str]]] = {}
     frozen_runs: dict[tuple[str, str], tuple[np.ndarray, dict]] = {}
 
     for model_path in tqdm(model_files, desc="Predict custom", ncols=95):
-        with open(model_path.with_suffix(".json"), "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if not _matches_run(settings, short_name, seed):
+        settings = load_settings(model_path.with_suffix(".json"))
+        if not matches_run(settings, short_name, seed):
             continue
 
         tok_type = settings["token_type"]
@@ -173,15 +132,10 @@ def predict_custom_models(
         probs = clf.predict_proba(X_test)
         clf.save_evaluation(y_test, probs, name=exp_name)
 
-        model_name = model_path.stem.rsplit("_", 1)[0]
-        feat = settings.get("features", settings.get("variant"))
-        z_raw = settings.get("Z-pruning", settings.get("Z-prunning"))
-        if (
-            tok_type == FROZEN_TOKEN_TYPE
-            and z_raw is not None
-            and float(z_raw) == FROZEN_Z
-            and (model_name, feat) in ALLOWED_FAMILIES
-        ):
+        model_name = model_key_from_stem(model_path.stem)
+        feat = get_feature_name(settings)
+        z_val = get_z_pruning(settings)
+        if is_frozen_custom_run(model_name, feat, tok_type, z_val):
             frozen_runs[(model_name, feat)] = (probs, settings)
 
         del clf, pipe, X_test
@@ -198,23 +152,12 @@ def predict_bert_models(
     models_root: Path,
     batch_size: int = 16,
 ) -> np.ndarray | None:
-    bert_root = models_root / "bert"
-    if not bert_root.exists():
-        raise FileNotFoundError(f"Missing BERT directory: {bert_root}")
-
+    matched_runs = find_matching_bert_runs(models_root, short_name, seed)
     X_test = [get_text_clean(dataset["text"][i]) for i in test_idx]
-    exp_name = f"{short_name}/test/bert"
+    exp_name = f"{short_name}/test/{BERT_EXP}"
     last_probs: np.ndarray | None = None
 
-    for run_dir in sorted(p for p in bert_root.iterdir() if p.is_dir()):
-        settings_path = run_dir / "settings.json"
-        if not settings_path.exists():
-            continue
-        with open(settings_path, "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if not _matches_run(settings, short_name, seed):
-            continue
-
+    for run_dir, settings in matched_runs:
         model = BERTClassifier(
             model_name=str(run_dir),
             max_len=int(settings.get("max_len", 512)),
@@ -241,29 +184,20 @@ def save_cascade_test_predictions(
     bert_probs: np.ndarray,
     modes: list[str],
 ) -> None:
-    cascade_cfg = load_cascade_config_yaml(short_name)
-    exp_name = f"{short_name}/test/cascade"
+    cascade_cfg = load_cascade_config(short_name)
+    exp_name = f"{short_name}/test/{CASCADE_EXP}"
 
     for mode in modes:
-        yaml_key = MODE_TO_YAML_KEY[mode]
         for (model_key, feat_key), (base_probs, base_settings) in sorted(
             classical_runs.items()
         ):
-            feat_cfg = (cascade_cfg.get(model_key) or {}).get(feat_key)
-            if not feat_cfg or yaml_key not in feat_cfg:
-                raise KeyError(
-                    f"Missing '{yaml_key}' for ({model_key}, {feat_key}) "
-                    f"in configs/{short_name}/cascade.yaml."
-                )
-
-            c_thr = float(feat_cfg[yaml_key])
+            c_thr = get_cascade_threshold(
+                cascade_cfg, model_key, feat_key, mode, short_name=short_name
+            )
             casc_probs, delegated_ratio = apply_cascade(
                 base_probs, bert_probs, c_thr
             )
 
-            z_val = base_settings.get(
-                "Z-pruning", base_settings.get("Z-prunning")
-            )
             clf = BaseModel(
                 name="cascade",
                 settings={
@@ -272,7 +206,7 @@ def save_cascade_test_predictions(
                     "base_model": model_key,
                     "features": feat_key,
                     "token_type": base_settings.get("token_type"),
-                    "Z-pruning": z_val,
+                    "Z-pruning": get_z_pruning(base_settings),
                     "C": base_settings.get("C"),
                     "mode": mode,
                     "certainty_threshold": round(c_thr, 6),
