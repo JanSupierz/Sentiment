@@ -200,8 +200,7 @@ def plot_cascade_metrics(
         sub = _downsample_curve_for_plot(full_sub)
 
         local_src = full_sub[
-            (full_sub["Certainty_Threshold"] < 1.0)
-            & full_sub["Local_Accuracy"].notna()
+            (full_sub["Coverage"] > 0.0) & full_sub["Local_Accuracy"].notna()
         ]
         sub_local = (
             _downsample_curve_for_plot(local_src)
